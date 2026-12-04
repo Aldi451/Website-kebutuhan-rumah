@@ -4,7 +4,7 @@ import {loadPHPRuntime,PHP,PHPRequestHandler} from '@php-wasm/universal';
 import {getPHPLoaderModule} from '@php-wasm/node-8-2';
 const php=new PHP(await loadPHPRuntime(await getPHPLoaderModule()));
 php.mkdirTree('/www/includes');php.mkdirTree('/www/storage');
-for(const file of ['whatsapp.php','cron.php','includes/app.php','includes/security.php','includes/wa.php']) php.writeFile('/www/'+file,fs.readFileSync(file));
+for(const file of ['whatsapp.php','cron.php','includes/app.php','includes/security.php','includes/totp.php','includes/wa.php']) php.writeFile('/www/'+file,fs.readFileSync(file));
 const secret='fixture-secret-for-webhook-tests-only-123456';
 php.writeFile('/www/config.php',`<?php return ['dsn'=>'sqlite:/www/storage/test.sqlite'];`);
 await php.run({code:`<?php require '/www/includes/app.php';$pdo=app_db();app_set_setting('wa_webhook_secret','${secret}');$pdo->exec("INSERT INTO wa_contacts (phone,name,access,active,created_at) VALUES ('628123456789','Fixture','admin',1,'2026-01-01 00:00:00')");$pdo->exec("INSERT INTO transactions (kind,title,category,amount,transaction_date,user_id,created_at) VALUES ('income','Fixture private transaction','Fixture',987654321,'2026-01-01',1,'2026-01-01 00:00:00')");`});

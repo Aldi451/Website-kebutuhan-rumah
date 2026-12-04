@@ -2,8 +2,14 @@
 /** Shared configuration, session, database and utility functions. */
 declare(strict_types=1);
 
+// Never leak PHP warnings, notices, or filesystem paths in HTTP responses.
+ini_set('display_errors', '0');
+ini_set('display_startup_errors', '0');
+ini_set('log_errors', '1');
+
 date_default_timezone_set('Asia/Jakarta');
 require_once __DIR__ . '/security.php';
+require_once __DIR__ . '/totp.php';
 
 function app_config(): array
 {
@@ -140,6 +146,9 @@ function app_schema_statements(bool $mysql): array
         password_hash VARCHAR(255) NOT NULL,
         role VARCHAR(16) NOT NULL DEFAULT 'member',
         phone VARCHAR(60) NOT NULL DEFAULT '',
+        totp_secret TEXT NULL,
+        totp_backup_hashes TEXT NULL,
+        totp_enabled_at DATETIME NULL,
         created_at DATETIME NOT NULL
     ){$engine}";
 
@@ -263,6 +272,9 @@ function app_create_schema(PDO $pdo, bool $mysql): void
     app_ensure_column($pdo, $mysql, 'reminders', 'due_notified_at', 'DATETIME NULL');
     app_ensure_column($pdo, $mysql, 'reminders', 'has_time', $mysql ? 'TINYINT(1) NOT NULL DEFAULT 1' : 'INTEGER NOT NULL DEFAULT 1');
     app_ensure_column($pdo, $mysql, 'users', 'phone', "VARCHAR(60) NOT NULL DEFAULT ''");
+    app_ensure_column($pdo, $mysql, 'users', 'totp_secret', 'TEXT NULL');
+    app_ensure_column($pdo, $mysql, 'users', 'totp_backup_hashes', 'TEXT NULL');
+    app_ensure_column($pdo, $mysql, 'users', 'totp_enabled_at', 'DATETIME NULL');
 
     app_bootstrap_admin($pdo);
     app_migrate_categories($pdo);
@@ -274,7 +286,7 @@ function app_user(): ?array
     if (empty($_SESSION['user_id'])) {
         return null;
     }
-    $query = app_db()->prepare('SELECT id, username, display_name, role, phone, created_at, password_hash FROM users WHERE id = :id LIMIT 1');
+    $query = app_db()->prepare('SELECT id, username, display_name, role, phone, totp_enabled_at, created_at, password_hash FROM users WHERE id = :id LIMIT 1');
     $query->execute([':id' => (int) $_SESSION['user_id']]);
     $user = $query->fetch();
     if (!$user || !app_auth_session_valid($user, time())) {
@@ -284,6 +296,7 @@ function app_user(): ?array
     $_SESSION['auth_last_seen'] = time();
     unset($user['password_hash']);
     $user['id'] = (int) $user['id'];
+    $user['totp_enabled'] = !empty($user['totp_enabled_at']);
     return $user;
 }
 
@@ -662,12 +675,12 @@ function app_valid_time(string $time): ?string
  */
 function app_resolve_reminder_when(array $input): ?array
 {
-    $date = trim((string) ($input['reminder_date'] ?? ''));
+    $date = trim(app_scalar_string($input['reminder_date'] ?? ''));
     if ($date !== '') {
         if (!app_valid_date($date)) {
             return null;
         }
-        $time = trim((string) ($input['reminder_time'] ?? ''));
+        $time = trim(app_scalar_string($input['reminder_time'] ?? ''));
         if ($time === '') {
             return ['at' => $date . ' ' . app_default_reminder_time() . ':00', 'has_time' => 0];
         }
@@ -678,11 +691,11 @@ function app_resolve_reminder_when(array $input): ?array
         return ['at' => $date . ' ' . $validTime . ':00', 'has_time' => 1];
     }
 
-    $combined = app_valid_datetime_local((string) ($input['reminder_at'] ?? ''));
+    $combined = app_valid_datetime_local(app_scalar_string($input['reminder_at'] ?? ''));
     if ($combined === null) {
         return null;
     }
-    $hasTime = array_key_exists('has_time', $input) ? (int) $input['has_time'] : 1;
+    $hasTime = array_key_exists('has_time', $input) && is_scalar($input['has_time']) ? (int) $input['has_time'] : 1;
     return ['at' => $combined, 'has_time' => $hasTime === 0 ? 0 : 1];
 }
 

@@ -62,8 +62,8 @@ if (!in_array($method, ['GET', 'HEAD', 'POST'], true)) {
     exit;
 }
 
-if ($method === 'POST' && (string) ($_POST['aksi'] ?? '') === 'hapus') {
-    $givenCsrf = (string) ($_POST['_csrf'] ?? '');
+if ($method === 'POST' && is_string($_POST['aksi'] ?? null) && $_POST['aksi'] === 'hapus') {
+    $givenCsrf = is_string($_POST['_csrf'] ?? null) ? $_POST['_csrf'] : '';
     if ($csrfToken === '' || $givenCsrf === '' || !hash_equals($csrfToken, $givenCsrf)) {
         http_response_code(419);
         header('Content-Type: text/plain; charset=utf-8');
@@ -235,6 +235,7 @@ foreach ([
     'storage/.htaccess' => 'Proteksi akses langsung ke folder storage/.',
     'includes/app.php' => 'Berkas inti aplikasi (skema database, sesi, helper).',
     'includes/security.php' => 'Modul enkripsi secret, pembatas login, dan header keamanan.',
+    'includes/totp.php' => 'Modul Verifikasi 2 Langkah (2FA Authenticator / TOTP).',
     'includes/wa.php' => 'Modul integrasi Fonnte WhatsApp.',
     'includes/google-calendar.php' => 'Modul integrasi Google Kalender.',
 ] as $nama => $keterangan) {

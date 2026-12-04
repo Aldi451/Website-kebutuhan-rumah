@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash VARCHAR(255) NOT NULL,
     role VARCHAR(16) NOT NULL DEFAULT 'member',
     phone VARCHAR(60) NOT NULL DEFAULT '',
+    totp_secret TEXT NULL,
+    totp_backup_hashes TEXT NULL,
+    totp_enabled_at DATETIME NULL,
     created_at DATETIME NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

@@ -6,8 +6,13 @@ require_once __DIR__ . '/includes/google-calendar.php';
 app_allow_methods(['GET', 'POST']);
 app_start_session();
 
-$method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
-$action = trim((string) ($_GET['action'] ?? ''));
+$method = strtoupper(app_scalar_string($_SERVER['REQUEST_METHOD'] ?? 'GET', 'GET'));
+foreach ($_GET as $getKey => $getVal) {
+    if (!is_scalar($getVal) && $getVal !== null) {
+        app_json(['ok' => false, 'message' => 'Format parameter URL tidak valid.'], 400);
+    }
+}
+$action = trim(app_scalar_string($_GET['action'] ?? ''));
 $input = [];
 if ($action === 'csrf' && $method === 'GET') {
     app_json(['ok' => true, 'csrf' => $_SESSION['csrf_token']]);
@@ -25,7 +30,7 @@ if ($method !== 'GET') {
         $input = $_POST;
     }
 
-    $givenToken = (string) ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? $input['_csrf'] ?? '');
+    $givenToken = app_scalar_string($_SERVER['HTTP_X_CSRF_TOKEN'] ?? $input['_csrf'] ?? '');
     if (!isset($_SESSION['csrf_token']) || $givenToken === '' || !hash_equals((string) $_SESSION['csrf_token'], $givenToken)) {
         app_json(['ok' => false, 'message' => 'Permintaan kedaluwarsa. Muat ulang halaman lalu coba lagi.'], 419);
     }
@@ -36,12 +41,15 @@ try {
     $now = date('Y-m-d H:i:s');
 
     if ($action === 'login' && $method === 'POST') {
-        $username = trim((string) ($input['username'] ?? ''));
-        $password = (string) ($input['password'] ?? '');
+        if ((isset($input['username']) && !is_string($input['username'])) || (isset($input['password']) && !is_string($input['password']))) {
+            app_json(['ok' => false, 'message' => 'Nama pengguna dan kata sandi wajib berupa teks.'], 422);
+        }
+        $username = trim(app_scalar_string($input['username'] ?? ''));
+        $password = app_scalar_string($input['password'] ?? '');
         if ($username === '' || strlen($username) > 40 || $password === '' || strlen($password) > 200 || strpos($password, "\0") !== false) {
             app_json(['ok' => false, 'message' => 'Nama pengguna dan kata sandi wajib diisi.'], 422);
         }
-        $query = $pdo->prepare('SELECT id, username, display_name, password_hash, role FROM users WHERE LOWER(username) = LOWER(:username) LIMIT 1');
+        $query = $pdo->prepare('SELECT id, username, display_name, password_hash, role, totp_secret, totp_enabled_at FROM users WHERE LOWER(username) = LOWER(:username) LIMIT 1');
         $query->execute([':username' => $username]);
         $record = $query->fetch();
         // Key known accounts by DB ID, so collation/case aliases share one limit.
@@ -57,6 +65,25 @@ try {
             app_json(['ok' => false, 'message' => 'Password admin bawaan dinonaktifkan. Pemilik hosting perlu mengisi admin_bootstrap_password (12–72 byte) di config.php, lalu login dengan password baru.'], 403);
         }
         app_clear_login_pair($pdo, $accountKey);
+
+        if (!empty($record['totp_enabled_at']) && !empty($record['totp_secret'])) {
+            unset($_SESSION['user_id'], $_SESSION['auth_fingerprint'], $_SESSION['auth_started_at'], $_SESSION['auth_last_seen']);
+            session_regenerate_id(true);
+            $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+            $_SESSION['pending_2fa'] = [
+                'user_id' => (int) $record['id'],
+                'fingerprint' => hash('sha256', (string) $record['password_hash']),
+                'expires_at' => time() + 300,
+            ];
+            app_json([
+                'ok' => true,
+                'requires_2fa' => true,
+                'csrf' => $_SESSION['csrf_token'],
+                'username' => $record['username'],
+                'message' => 'Masukkan kode 6 digit dari aplikasi Authenticator.',
+            ]);
+        }
+
         session_regenerate_id(true);
         app_bind_auth_session((string) $record['password_hash']);
         $_SESSION['user_id'] = (int) $record['id'];
@@ -64,7 +91,74 @@ try {
         app_json([
             'ok' => true,
             'csrf' => $_SESSION['csrf_token'],
-            'user' => ['id' => (int) $record['id'], 'username' => $record['username'], 'name' => $record['display_name'], 'role' => $record['role']],
+            'user' => ['id' => (int) $record['id'], 'username' => $record['username'], 'name' => $record['display_name'], 'role' => $record['role'], 'totp_enabled' => false],
+        ]);
+    }
+
+    if ($action === 'login/2fa/cancel' && $method === 'POST') {
+        unset($_SESSION['pending_2fa']);
+        app_json(['ok' => true, 'csrf' => $_SESSION['csrf_token']]);
+    }
+
+    if ($action === 'login/2fa' && $method === 'POST') {
+        $pending = $_SESSION['pending_2fa'] ?? null;
+        if (!is_array($pending) || (int) ($pending['expires_at'] ?? 0) < time() || empty($pending['user_id'])) {
+            unset($_SESSION['pending_2fa']);
+            app_json(['ok' => false, 'message' => 'Sesi verifikasi 2 langkah sudah berakhir. Silakan login ulang.'], 401);
+        }
+        $pendingUserId = (int) $pending['user_id'];
+        $query = $pdo->prepare('SELECT id, username, display_name, password_hash, role, totp_secret, totp_backup_hashes, totp_enabled_at FROM users WHERE id = :id LIMIT 1');
+        $query->execute([':id' => $pendingUserId]);
+        $record = $query->fetch();
+        if (!$record || empty($record['totp_enabled_at']) || empty($record['totp_secret'])
+            || !hash_equals(hash('sha256', (string) $record['password_hash']), (string) ($pending['fingerprint'] ?? ''))) {
+            unset($_SESSION['pending_2fa']);
+            app_json(['ok' => false, 'message' => 'Sesi verifikasi sudah tidak berlaku. Silakan login ulang.'], 401);
+        }
+        $tfaBucket = '2fa:id:' . $pendingUserId;
+        app_limit_login($pdo, $tfaBucket);
+
+        if (isset($input['code']) && !is_string($input['code'])) {
+            app_json(['ok' => false, 'message' => 'Kode verifikasi wajib berupa teks.'], 422);
+        }
+        $code = trim(app_scalar_string($input['code'] ?? ''));
+        if ($code === '' || strlen($code) > 32) {
+            app_json(['ok' => false, 'message' => 'Masukkan kode 6 digit OTP atau kode pemulihan darurat.'], 422);
+        }
+
+        $plainSecret = app_totp_decrypt_for_user($pendingUserId, (string) $record['totp_secret']);
+        $matchedSlice = app_totp_verify($plainSecret, $code);
+        $usedBackup = false;
+        $remainingBackups = null;
+
+        if ($matchedSlice !== null) {
+            if (app_notification_slot($pdo, 'totp_used:' . $pendingUserId . ':' . $matchedSlice, 1, 120, time()) > 0) {
+                app_json(['ok' => false, 'message' => 'Kode OTP tersebut baru saja digunakan. Tunggu kode 6 digit berikutnya di aplikasi Authenticator.'], 401);
+            }
+        } else {
+            $hashes = json_decode((string) ($record['totp_backup_hashes'] ?? '[]'), true);
+            $consumed = app_totp_consume_backup_code($code, is_array($hashes) ? $hashes : []);
+            if (!$consumed['matched']) {
+                app_record_login_failure($pdo, $tfaBucket);
+                app_json(['ok' => false, 'message' => 'Kode verifikasi tidak sesuai atau sudah kedaluwarsa.'], 401);
+            }
+            $updBackup = $pdo->prepare('UPDATE users SET totp_backup_hashes = :hashes WHERE id = :id');
+            $updBackup->execute([':hashes' => json_encode($consumed['remaining']), ':id' => $pendingUserId]);
+            $usedBackup = true;
+            $remainingBackups = count($consumed['remaining']);
+        }
+
+        app_clear_login_pair($pdo, $tfaBucket);
+        session_regenerate_id(true);
+        app_bind_auth_session((string) $record['password_hash']);
+        $_SESSION['user_id'] = (int) $record['id'];
+        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+        app_json([
+            'ok' => true,
+            'csrf' => $_SESSION['csrf_token'],
+            'used_backup_code' => $usedBackup,
+            'backup_remaining' => $remainingBackups,
+            'user' => ['id' => (int) $record['id'], 'username' => $record['username'], 'name' => $record['display_name'], 'role' => $record['role'], 'totp_enabled' => true],
         ]);
     }
 
@@ -143,7 +237,7 @@ try {
     }
 
     if ($action === 'me' && $method === 'GET') {
-        app_json(['ok' => true, 'user' => ['id' => $user['id'], 'username' => $user['username'], 'name' => $user['display_name'], 'role' => $user['role']], 'csrf' => $_SESSION['csrf_token']]);
+        app_json(['ok' => true, 'user' => ['id' => $user['id'], 'username' => $user['username'], 'name' => $user['display_name'], 'role' => $user['role'], 'totp_enabled' => (bool) ($user['totp_enabled'] ?? false)], 'csrf' => $_SESSION['csrf_token']]);
     }
 
     if ($action === 'categories/list' && $method === 'GET') {
@@ -681,12 +775,12 @@ try {
     }
 
     if ($action === 'transaction/create' && $method === 'POST') {
-        $kind = (string) ($input['kind'] ?? '');
-        $title = trim((string) ($input['title'] ?? ''));
-        $category = trim((string) ($input['category'] ?? 'Lainnya'));
+        $kind = app_scalar_string($input['kind'] ?? '');
+        $title = trim(app_scalar_string($input['title'] ?? ''));
+        $category = trim(app_scalar_string($input['category'] ?? 'Lainnya', 'Lainnya'));
         $amount = filter_var($input['amount'] ?? null, FILTER_VALIDATE_INT);
-        $date = trim((string) ($input['date'] ?? ''));
-        $note = trim((string) ($input['note'] ?? ''));
+        $date = trim(app_scalar_string($input['date'] ?? ''));
+        $note = trim(app_scalar_string($input['note'] ?? ''));
         if (!in_array($kind, ['income', 'expense'], true) || $title === '' || strlen($title) > 100 || $category === '' || strlen($category) > 40 || $amount === false || $amount < 1 || $amount > 999999999999 || !app_valid_date($date) || strlen($note) > 500) {
             app_json(['ok' => false, 'message' => 'Periksa lagi detail transaksi. Nominal harus lebih dari Rp 0.'], 422);
         }
@@ -749,12 +843,12 @@ try {
         if (!app_can_manage_entity($user, $owner)) {
             app_json(['ok' => false, 'message' => 'Kamu hanya bisa mengubah transaksi yang kamu catat.'], 403);
         }
-        $kind = (string) ($input['kind'] ?? '');
-        $title = trim((string) ($input['title'] ?? ''));
-        $category = trim((string) ($input['category'] ?? 'Lainnya'));
+        $kind = app_scalar_string($input['kind'] ?? '');
+        $title = trim(app_scalar_string($input['title'] ?? ''));
+        $category = trim(app_scalar_string($input['category'] ?? 'Lainnya', 'Lainnya'));
         $amount = filter_var($input['amount'] ?? null, FILTER_VALIDATE_INT);
-        $date = trim((string) ($input['date'] ?? ''));
-        $note = trim((string) ($input['note'] ?? ''));
+        $date = trim(app_scalar_string($input['date'] ?? ''));
+        $note = trim(app_scalar_string($input['note'] ?? ''));
         if (!in_array($kind, ['income', 'expense'], true) || $title === '' || strlen($title) > 100 || $category === '' || strlen($category) > 40 || $amount === false || $amount < 1 || $amount > 999999999999 || !app_valid_date($date) || strlen($note) > 500) {
             app_json(['ok' => false, 'message' => 'Periksa lagi detail transaksi. Nominal harus lebih dari Rp 0.'], 422);
         }
@@ -786,12 +880,12 @@ try {
                 $errors[] = ['row' => $rowNumber, 'message' => 'Baris tidak terbaca.'];
                 continue;
             }
-            $kind = trim((string) ($row['kind'] ?? ''));
-            $title = trim((string) ($row['title'] ?? ''));
-            $category = trim((string) ($row['category'] ?? 'Lainnya'));
+            $kind = trim(app_scalar_string($row['kind'] ?? ''));
+            $title = trim(app_scalar_string($row['title'] ?? ''));
+            $category = trim(app_scalar_string($row['category'] ?? 'Lainnya', 'Lainnya'));
             $amount = filter_var($row['amount'] ?? null, FILTER_VALIDATE_INT);
-            $date = trim((string) ($row['date'] ?? ''));
-            $note = trim((string) ($row['note'] ?? ''));
+            $date = trim(app_scalar_string($row['date'] ?? ''));
+            $note = trim(app_scalar_string($row['note'] ?? ''));
             $problems = [];
             if (!in_array($kind, ['income', 'expense'], true)) $problems[] = 'jenis tidak valid';
             if ($title === '' || strlen($title) > 100) $problems[] = 'nama transaksi wajib diisi (maks. 100 karakter)';
@@ -850,7 +944,7 @@ try {
 
     if ($action === 'target/save' && $method === 'POST') {
         app_require_admin($user);
-        $month = trim((string) ($input['month'] ?? ''));
+        $month = trim(app_scalar_string($input['month'] ?? ''));
         $amount = filter_var($input['amount'] ?? null, FILTER_VALIDATE_INT);
         if (!app_valid_month($month) || $amount === false || $amount < 1 || $amount > 999999999999) {
             app_json(['ok' => false, 'message' => 'Bulan dan target harus diisi dengan benar.'], 422);
@@ -883,11 +977,11 @@ try {
     }
 
     if ($action === 'reminder/create' && $method === 'POST') {
-        $title = trim((string) ($input['title'] ?? ''));
-        $category = trim((string) ($input['category'] ?? 'Lainnya'));
+        $title = trim(app_scalar_string($input['title'] ?? ''));
+        $category = trim(app_scalar_string($input['category'] ?? 'Lainnya', 'Lainnya'));
         // Jam bersifat opsional: tanggal saja disimpan sebagai pengingat "sepanjang hari".
         $when = app_resolve_reminder_when($input);
-        $note = trim((string) ($input['note'] ?? ''));
+        $note = trim(app_scalar_string($input['note'] ?? ''));
         if ($title === '' || strlen($title) > 120 || $category === '' || strlen($category) > 40 || $when === null || strlen($note) > 500) {
             app_json(['ok' => false, 'message' => 'Isi judul dan tanggal pengingat dengan benar.'], 422);
         }
@@ -955,11 +1049,11 @@ try {
                 $errors[] = ['row' => $rowNumber, 'message' => 'Baris tidak terbaca.'];
                 continue;
             }
-            $title = trim((string) ($row['title'] ?? ''));
-            $category = trim((string) ($row['category'] ?? 'Lainnya'));
+            $title = trim(app_scalar_string($row['title'] ?? ''));
+            $category = trim(app_scalar_string($row['category'] ?? 'Lainnya', 'Lainnya'));
             // Jam boleh kosong pada file impor: barisnya menjadi pengingat "sepanjang hari".
             $when = app_resolve_reminder_when(is_array($row) ? $row : []);
-            $note = trim((string) ($row['note'] ?? ''));
+            $note = trim(app_scalar_string($row['note'] ?? ''));
             $problems = [];
             if ($title === '' || strlen($title) > 120) $problems[] = 'judul wajib diisi (maks. 120 karakter)';
             if ($category === '' || strlen($category) > 40) $problems[] = 'kategori tidak valid';
@@ -1008,10 +1102,10 @@ try {
         if (!app_can_manage_entity($user, app_entity_owner_id($pdo, 'reminder', (int) $id))) {
             app_json(['ok' => false, 'message' => 'Kamu hanya bisa mengubah pengingat yang kamu buat.'], 403);
         }
-        $title = trim((string) ($input['title'] ?? ''));
-        $category = trim((string) ($input['category'] ?? 'Lainnya'));
+        $title = trim(app_scalar_string($input['title'] ?? ''));
+        $category = trim(app_scalar_string($input['category'] ?? 'Lainnya', 'Lainnya'));
         $when = app_resolve_reminder_when($input);
-        $note = trim((string) ($input['note'] ?? ''));
+        $note = trim(app_scalar_string($input['note'] ?? ''));
         if ($title === '' || strlen($title) > 120 || $category === '' || strlen($category) > 40 || $when === null || strlen($note) > 500) {
             app_json(['ok' => false, 'message' => 'Isi judul dan tanggal pengingat dengan benar.'], 422);
         }
@@ -1142,7 +1236,7 @@ try {
 
     // Menambah atau mengganti bukti gambar pada transaksi/pengingat yang sudah ada.
     if ($action === 'attachment/save' && $method === 'POST') {
-        $entityType = (string) ($input['entity_type'] ?? '');
+        $entityType = app_scalar_string($input['entity_type'] ?? '');
         $entityId = filter_var($input['entity_id'] ?? null, FILTER_VALIDATE_INT);
         if (!in_array($entityType, ['transaction', 'reminder'], true) || !$entityId || $entityId < 1) {
             app_json(['ok' => false, 'message' => 'Bukti harus dipasang pada transaksi atau pengingat yang jelas.'], 422);
@@ -1207,8 +1301,8 @@ try {
     }
 
     if ($action === 'password/change' && $method === 'POST') {
-        $current = (string) ($input['current_password'] ?? '');
-        $new = (string) ($input['new_password'] ?? '');
+        $current = app_scalar_string($input['current_password'] ?? '');
+        $new = app_scalar_string($input['new_password'] ?? '');
         if (!app_valid_new_password($new)) {
             app_json(['ok' => false, 'message' => 'Kata sandi baru harus 12–72 byte (huruf ASCII: 12–72 karakter).'], 422);
         }
@@ -1226,20 +1320,108 @@ try {
         app_json(['ok' => true, 'message' => 'Kata sandi berhasil diganti.']);
     }
 
+    if ($action === '2fa/setup' && $method === 'POST') {
+        $current = app_scalar_string($input['current_password'] ?? '');
+        $query = $pdo->prepare('SELECT password_hash, totp_enabled_at FROM users WHERE id = :id LIMIT 1');
+        $query->execute([':id' => $user['id']]);
+        $uRow = $query->fetch();
+        if (!$uRow || !password_verify($current, (string) $uRow['password_hash'])) {
+            app_json(['ok' => false, 'message' => 'Kata sandi saat ini tidak sesuai.'], 422);
+        }
+        if (!empty($uRow['totp_enabled_at'])) {
+            app_json(['ok' => false, 'message' => 'Verifikasi 2 langkah sudah aktif. Nonaktifkan dulu jika ingin mengganti perangkat Authenticator.'], 422);
+        }
+        $secret = app_totp_generate_secret(20);
+        $_SESSION['totp_setup'] = [
+            'secret' => $secret,
+            'expires_at' => time() + 600,
+        ];
+        $uri = app_totp_otpauth_uri((string) $user['username'], $secret, 'Rumahku');
+        app_json([
+            'ok' => true,
+            'secret' => $secret,
+            'secret_formatted' => app_totp_format_secret($secret),
+            'otpauth_uri' => $uri,
+            'qr_svg' => app_qr_svg_data_uri($uri),
+            'message' => 'Scan QR Code atau salin kunci rahasia ke aplikasi Authenticator, lalu masukkan 6 digit kodenya.',
+        ]);
+    }
+
+    if ($action === '2fa/enable' && $method === 'POST') {
+        $setup = $_SESSION['totp_setup'] ?? null;
+        if (!is_array($setup) || empty($setup['secret']) || (int) ($setup['expires_at'] ?? 0) < time()) {
+            unset($_SESSION['totp_setup']);
+            app_json(['ok' => false, 'message' => 'Sesi pengaturan 2FA sudah kedaluwarsa. Klik mulai persiapan 2FA lagi.'], 422);
+        }
+        $code = trim(app_scalar_string($input['code'] ?? ''));
+        $secret = (string) $setup['secret'];
+        $matchedSlice = app_totp_verify($secret, $code);
+        if ($matchedSlice === null) {
+            app_json(['ok' => false, 'message' => 'Kode 6 digit belum cocok. Pastikan jam HP otomatis, lalu ketik kode terbaru dari Authenticator.'], 422);
+        }
+        app_notification_slot($pdo, 'totp_used:' . (int) $user['id'] . ':' . $matchedSlice, 1, 120, time());
+        $backups = app_totp_generate_backup_codes(8);
+        $encryptedSecret = app_totp_encrypt_for_user((int) $user['id'], $secret);
+        $update = $pdo->prepare('UPDATE users SET totp_secret = :secret, totp_backup_hashes = :backups, totp_enabled_at = :enabled_at WHERE id = :id');
+        $update->execute([
+            ':secret' => $encryptedSecret,
+            ':backups' => json_encode($backups['hashes']),
+            ':enabled_at' => $now,
+            ':id' => $user['id'],
+        ]);
+        unset($_SESSION['totp_setup']);
+        app_json([
+            'ok' => true,
+            'backup_codes' => $backups['plain'],
+            'message' => 'Verifikasi 2 langkah (2FA) berhasil diaktifkan! Simpan 8 kode pemulihan darurat ini di tempat aman.',
+        ]);
+    }
+
+    if ($action === '2fa/disable' && $method === 'POST') {
+        $current = app_scalar_string($input['current_password'] ?? '');
+        $code = trim(app_scalar_string($input['code'] ?? ''));
+        $query = $pdo->prepare('SELECT password_hash, totp_secret, totp_backup_hashes, totp_enabled_at FROM users WHERE id = :id LIMIT 1');
+        $query->execute([':id' => $user['id']]);
+        $uRow = $query->fetch();
+        if (!$uRow || !password_verify($current, (string) $uRow['password_hash'])) {
+            app_json(['ok' => false, 'message' => 'Kata sandi saat ini tidak sesuai.'], 422);
+        }
+        if (empty($uRow['totp_enabled_at']) || empty($uRow['totp_secret'])) {
+            app_json(['ok' => false, 'message' => 'Verifikasi 2 langkah memang belum aktif.'], 422);
+        }
+        $tfaBucket = '2fa_disable:id:' . (int) $user['id'];
+        app_limit_login($pdo, $tfaBucket);
+        $plainSecret = app_totp_decrypt_for_user((int) $user['id'], (string) $uRow['totp_secret']);
+        $matchedSlice = app_totp_verify($plainSecret, $code);
+        if ($matchedSlice === null) {
+            $hashes = json_decode((string) ($uRow['totp_backup_hashes'] ?? '[]'), true);
+            $consumed = app_totp_consume_backup_code($code, is_array($hashes) ? $hashes : []);
+            if (!$consumed['matched']) {
+                app_record_login_failure($pdo, $tfaBucket);
+                app_json(['ok' => false, 'message' => 'Kode OTP atau kode pemulihan tidak sesuai.'], 422);
+            }
+        }
+        app_clear_login_pair($pdo, $tfaBucket);
+        $update = $pdo->prepare('UPDATE users SET totp_secret = NULL, totp_backup_hashes = NULL, totp_enabled_at = NULL WHERE id = :id');
+        $update->execute([':id' => $user['id']]);
+        unset($_SESSION['totp_setup']);
+        app_json(['ok' => true, 'message' => 'Verifikasi 2 langkah berhasil dinonaktifkan.']);
+    }
+
     if ($action === 'users/list' && $method === 'GET') {
         app_require_admin($user);
-        $query = $pdo->query('SELECT id, username, display_name, role, phone, created_at FROM users ORDER BY CASE WHEN role = \'admin\' THEN 0 ELSE 1 END, display_name ASC');
+        $query = $pdo->query('SELECT id, username, display_name, role, phone, totp_enabled_at, created_at FROM users ORDER BY CASE WHEN role = \'admin\' THEN 0 ELSE 1 END, display_name ASC');
         app_json(['ok' => true, 'users' => array_map(static function (array $row): array {
-            return ['id' => (int) $row['id'], 'username' => $row['username'], 'name' => $row['display_name'], 'role' => $row['role'], 'phone' => (string) ($row['phone'] ?? ''), 'created_at' => $row['created_at']];
+            return ['id' => (int) $row['id'], 'username' => $row['username'], 'name' => $row['display_name'], 'role' => $row['role'], 'phone' => (string) ($row['phone'] ?? ''), 'totp_enabled' => !empty($row['totp_enabled_at']), 'created_at' => $row['created_at']];
         }, $query->fetchAll())]);
     }
 
     if ($action === 'users/create' && $method === 'POST') {
         app_require_admin($user);
-        $username = trim((string) ($input['username'] ?? ''));
-        $name = trim((string) ($input['name'] ?? ''));
-        $password = (string) ($input['password'] ?? '');
-        $phoneRaw = trim((string) ($input['phone'] ?? ''));
+        $username = trim(app_scalar_string($input['username'] ?? ''));
+        $name = trim(app_scalar_string($input['name'] ?? ''));
+        $password = app_scalar_string($input['password'] ?? '');
+        $phoneRaw = trim(app_scalar_string($input['phone'] ?? ''));
         $phone = $phoneRaw !== '' ? app_normalize_whatsapp_target($phoneRaw) : null;
         if (!preg_match('/^[A-Za-z0-9._-]{3,32}$/', $username) || $name === '' || strlen($name) > 80 || !app_valid_new_password($password)) {
             app_json(['ok' => false, 'message' => 'Username 3–32 karakter, nama wajib diisi, dan password 12–72 byte.'], 422);
@@ -1264,7 +1446,7 @@ try {
     if ($action === 'users/reset-password' && $method === 'POST') {
         app_require_admin($user);
         $id = filter_var($input['id'] ?? null, FILTER_VALIDATE_INT);
-        $password = (string) ($input['password'] ?? '');
+        $password = app_scalar_string($input['password'] ?? '');
         if (!$id || $id < 1 || $id === $user['id'] || !app_valid_new_password($password)) {
             app_json(['ok' => false, 'message' => 'Pilih anggota dan kata sandi baru (12–72 byte).'], 422);
         }
@@ -1276,6 +1458,22 @@ try {
         $update = $pdo->prepare('UPDATE users SET password_hash = :hash WHERE id = :id');
         $update->execute([':hash' => password_hash($password, PASSWORD_DEFAULT), ':id' => $id]);
         app_json(['ok' => true, 'message' => 'Kata sandi anggota berhasil diatur ulang.']);
+    }
+
+    if ($action === 'users/reset-2fa' && $method === 'POST') {
+        app_require_admin($user);
+        $id = filter_var($input['id'] ?? null, FILTER_VALIDATE_INT);
+        if (!$id || $id < 1 || $id === $user['id']) {
+            app_json(['ok' => false, 'message' => 'Pilih anggota rumah yang ingin direset 2FA-nya.'], 422);
+        }
+        $query = $pdo->prepare("SELECT id FROM users WHERE id = :id AND role = 'member'");
+        $query->execute([':id' => $id]);
+        if (!$query->fetchColumn()) {
+            app_json(['ok' => false, 'message' => 'Akun anggota tidak ditemukan.'], 404);
+        }
+        $update = $pdo->prepare('UPDATE users SET totp_secret = NULL, totp_backup_hashes = NULL, totp_enabled_at = NULL WHERE id = :id');
+        $update->execute([':id' => $id]);
+        app_json(['ok' => true, 'message' => '2FA anggota berhasil direset. Anggota dapat masuk kembali dengan kata sandi.']);
     }
 
     if ($action === 'settings/get' && $method === 'GET') {
@@ -1338,8 +1536,17 @@ try {
                 'phone_normalized' => app_normalize_whatsapp_target((string) ($r['phone'] ?? '')),
             ], $list);
         }
+        $tfaQuery = $pdo->prepare('SELECT totp_enabled_at, totp_backup_hashes FROM users WHERE id = :id LIMIT 1');
+        $tfaQuery->execute([':id' => $user['id']]);
+        $tfaRow = $tfaQuery->fetch() ?: [];
+        $backupArr = json_decode((string) ($tfaRow['totp_backup_hashes'] ?? '[]'), true);
         app_json([
             'ok' => true,
+            'two_factor' => [
+                'enabled' => !empty($tfaRow['totp_enabled_at']),
+                'enabled_at' => (string) ($tfaRow['totp_enabled_at'] ?? ''),
+                'backup_remaining' => is_array($backupArr) ? count($backupArr) : 0,
+            ],
             'google_calendar' => $isAdmin ? app_gc_status() : null,
             'can_manage_whatsapp' => $isAdmin,
             'whatsapp' => [
@@ -1358,7 +1565,7 @@ try {
     // Memeriksa token Fonnte dan status perangkat WhatsApp tanpa menyimpan apa pun.
     if ($action === 'whatsapp/device' && $method === 'POST') {
         app_require_admin($user);
-        $token = trim((string) ($input['token'] ?? ''));
+        $token = trim(app_scalar_string($input['token'] ?? ''));
         if ($token === '') {
             $token = app_whatsapp_credentials()['token'];
         }
@@ -1399,8 +1606,8 @@ try {
     if ($action === 'whatsapp/save' && $method === 'POST') {
         app_require_admin($user);
         $currentCredentials = app_whatsapp_credentials();
-        $token = trim((string) ($input['token'] ?? ''));
-        $targetInput = trim((string) ($input['target'] ?? ''));
+        $token = trim(app_scalar_string($input['token'] ?? ''));
+        $targetInput = trim(app_scalar_string($input['target'] ?? ''));
         if ($token === '') {
             $token = $currentCredentials['token'];
         }
@@ -1500,8 +1707,8 @@ try {
 
     if ($action === 'whatsapp/monthly/save' && $method === 'POST') {
         app_require_admin($user);
-        $enabled = (string) ($input['enabled'] ?? '0') === '1';
-        $result = app_wa_save_monthly_settings($enabled, trim((string) ($input['day'] ?? 'last')), trim((string) ($input['time'] ?? '20:00')));
+        $enabled = app_scalar_string($input['enabled'] ?? '0', '0') === '1';
+        $result = app_wa_save_monthly_settings($enabled, trim(app_scalar_string($input['day'] ?? 'last', 'last')), trim(app_scalar_string($input['time'] ?? '20:00', '20:00')));
         if (!($result['ok'] ?? false)) {
             app_json(['ok' => false, 'message' => (string) $result['message']], 422);
         }
@@ -1511,7 +1718,7 @@ try {
     // Kirim laporan satu bulan sekarang juga ke semua nomor tujuan.
     if ($action === 'whatsapp/report/send' && $method === 'POST') {
         app_require_admin($user);
-        $month = trim((string) ($input['month'] ?? ''));
+        $month = trim(app_scalar_string($input['month'] ?? ''));
         if ($month === '') {
             $month = date('Y-m');
         }
@@ -1559,7 +1766,7 @@ try {
     if ($action === 'users/phone/save' && $method === 'POST') {
         app_require_admin($user);
         $id = filter_var($input['id'] ?? $input['user_id'] ?? null, FILTER_VALIDATE_INT);
-        $phoneRaw = trim((string) ($input['phone'] ?? ''));
+        $phoneRaw = trim(app_scalar_string($input['phone'] ?? ''));
         if (!$id || $id < 1) app_json(['ok' => false, 'message' => 'Pilih anggota rumah yang akan diatur nomornya.'], 422);
         $query = $pdo->prepare('SELECT id FROM users WHERE id = :id LIMIT 1');
         $query->execute([':id' => $id]);
@@ -1579,7 +1786,7 @@ try {
     // Tes kirim ke semua penerima notifikasi (untuk cek multi-device)
     if ($action === 'whatsapp/notify/test' && $method === 'POST') {
         app_require_admin($user);
-        $text = trim((string) ($input['message'] ?? ''));
+        $text = trim(app_scalar_string($input['message'] ?? ''));
         if ($text === '') $text = '🧪 Tes notifikasi multi-perangkat: jika kamu menerima ini, pengaturan penerima notifikasi sudah benar.';
         $result = app_send_whatsapp_broadcast($text);
         app_notification_reject_if_limited($result);

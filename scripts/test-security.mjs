@@ -5,7 +5,7 @@ import { loadPHPRuntime, PHP, PHPRequestHandler } from '@php-wasm/universal';
 import { getPHPLoaderModule } from '@php-wasm/node-8-2';
 const php = new PHP(await loadPHPRuntime(await getPHPLoaderModule()));
 php.mkdirTree('/www/includes'); php.mkdirTree('/www/storage');
-for (const file of ['api.php', 'index.php', 'includes/app.php', 'includes/wa.php', 'includes/security.php', 'includes/google-calendar.php']) {
+for (const file of ['api.php', 'index.php', 'includes/app.php', 'includes/wa.php', 'includes/security.php', 'includes/totp.php', 'includes/google-calendar.php']) {
   php.writeFile(`/www/${file}`, fs.readFileSync(file));
   const lint = await php.run({code: `<?php token_get_all(file_get_contents('/www/${file}'), TOKEN_PARSE); echo 'valid';`});
   assert.equal(lint.text, 'valid', lint.errors);

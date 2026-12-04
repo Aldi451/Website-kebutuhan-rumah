@@ -5,7 +5,7 @@ import {loadPHPRuntime,PHP} from '@php-wasm/universal';
 import {getPHPLoaderModule} from '@php-wasm/node-8-2';
 const php=new PHP(await loadPHPRuntime(await getPHPLoaderModule()));
 php.mkdirTree('/www/includes');php.mkdirTree('/www/storage');
-for(const file of ['includes/app.php','includes/security.php','includes/wa.php'])php.writeFile('/www/'+file,fs.readFileSync(file));
+for(const file of ['includes/app.php','includes/security.php','includes/totp.php','includes/wa.php'])php.writeFile('/www/'+file,fs.readFileSync(file));
 php.writeFile('/www/config.php',"<?php return ['dsn'=>'sqlite:/www/storage/test.sqlite'];");
 function chunk(type,data){
  const content=Buffer.concat([Buffer.from(type),data]);let crc=0xffffffff;

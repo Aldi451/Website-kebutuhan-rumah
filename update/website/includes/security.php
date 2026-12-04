@@ -120,7 +120,8 @@ function app_encryption_key_bytes(?array $config = null): ?string
 
 function app_encrypt_setting_value(string $settingKey, string $plaintext, ?array $config = null): string
 {
-    if ($plaintext === '' || str_starts_with($plaintext, 'enc:v1:') || !in_array($settingKey, app_sensitive_setting_keys(), true)) {
+    $isSensitive = in_array($settingKey, app_sensitive_setting_keys(), true) || str_starts_with($settingKey, 'user_totp:');
+    if ($plaintext === '' || str_starts_with($plaintext, 'enc:v1:') || !$isSensitive) {
         return $plaintext;
     }
     $key = app_encryption_key_bytes($config);
@@ -188,6 +189,17 @@ function app_decrypt_setting_value(string $settingKey, string $stored, ?array $c
     throw new RuntimeException('Versi enkripsi pengaturan tidak dikenali.');
 }
 
+function app_scalar_string(mixed $value, string $default = ''): string
+{
+    if (is_string($value)) {
+        return $value;
+    }
+    if (is_int($value) || is_float($value)) {
+        return (string) $value;
+    }
+    return $default;
+}
+
 function app_migrate_encrypted_settings(PDO $pdo, ?array $config = null): void
 {
     if (app_encryption_key_bytes($config) === null) {
@@ -209,6 +221,25 @@ function app_migrate_encrypted_settings(PDO $pdo, ?array $config = null): void
             ':key' => $k,
             ':old' => $v,
         ]);
+    }
+
+    try {
+        $totpRows = $pdo->query("SELECT id, totp_secret FROM users WHERE totp_secret IS NOT NULL AND totp_secret <> ''")->fetchAll();
+        $totpUpdate = $pdo->prepare('UPDATE users SET totp_secret = :enc WHERE id = :id AND totp_secret = :old');
+        foreach ($totpRows as $uRow) {
+            $uid = (int) ($uRow['id'] ?? 0);
+            $rawSecret = (string) ($uRow['totp_secret'] ?? '');
+            if ($uid < 1 || $rawSecret === '' || str_starts_with($rawSecret, 'enc:v1:')) {
+                continue;
+            }
+            $totpUpdate->execute([
+                ':enc' => app_encrypt_setting_value('user_totp:' . $uid, $rawSecret, $config),
+                ':id' => $uid,
+                ':old' => $rawSecret,
+            ]);
+        }
+    } catch (Throwable $e) {
+        // Older table before totp_secret column migration; safely ignored.
     }
 }
 
@@ -298,7 +329,7 @@ function app_bind_auth_session(string $passwordHash): void
     $_SESSION['auth_fingerprint'] = hash('sha256', $passwordHash);
     $_SESSION['auth_started_at'] = time();
     $_SESSION['auth_last_seen'] = time();
-    unset($_SESSION['google_oauth']);
+    unset($_SESSION['google_oauth'], $_SESSION['pending_2fa'], $_SESSION['totp_setup']);
 }
 
 function app_auth_session_valid(array $user, int $now): bool

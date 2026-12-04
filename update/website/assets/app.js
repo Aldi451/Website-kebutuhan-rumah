@@ -34,6 +34,9 @@
     importPreview: null,
     modalReceipt: null,
     proofContext: null,
+    pending2fa: null,
+    totpSetup: null,
+    totpBackupCodes: null,
   };
 
   const ICONS = {
@@ -1452,6 +1455,25 @@
 
   function renderLogin() {
     syncBrowserThemeColor();
+    if (state.pending2fa) {
+      appRoot.innerHTML = `
+        <main class="login-page" data-theme="light">
+          <section class="login-card" aria-labelledby="login-title">
+            <h1 id="login-title" class="sr-only">Verifikasi 2 Langkah</h1>
+            <div style="text-align:center"><span class="login-2fa-badge">${icon('shield')} Verifikasi 2 Langkah · @${escapeHtml(state.pending2fa.username || '')}</span></div>
+            <p class="login-caption">Masukkan kode 6 digit dari aplikasi Authenticator, atau kode pemulihan darurat.</p>
+            <form class="login-form" data-form="login-2fa" autocomplete="off">
+              <div class="field"><label for="login-2fa-code">Kode OTP / Pemulihan</label><input class="input totp-code-input" id="login-2fa-code" name="code" type="text" inputmode="text" placeholder="123456 atau XXXX-XXXX" autocomplete="one-time-code" maxlength="16" required></div>
+              <p class="error-text" data-form-error hidden></p>
+              <button class="btn login-submit" type="submit">Verifikasi &amp; Masuk</button>
+              <button class="btn btn-secondary login-cancel-btn" type="button" data-action="cancel-2fa">Ganti akun / kembali</button>
+            </form>
+          </section>
+        </main>`;
+      const codeInput = document.getElementById('login-2fa-code');
+      if (codeInput) codeInput.focus();
+      return;
+    }
     appRoot.innerHTML = `
       <main class="login-page" data-theme="light">
         <section class="login-card" aria-labelledby="login-title">
@@ -2019,7 +2041,8 @@
     const members = state.members?.users || [];
     const rows = members.map((user) => {
       const phone = user.phone ? escapeHtml(user.phone) : '<span class="text-muted">— belum ada HP</span>';
-      return `<tr><td><span class="member-cell"><span class="avatar${user.role === 'admin' ? ' avatar-lime' : ''}">${escapeHtml(initials(user.name))}</span><span><span class="table-title">${escapeHtml(user.name)}</span><span class="table-subtitle">@${escapeHtml(user.username)}</span></span></span></td><td><span class="role-pill${user.role === 'admin' ? ' admin' : ''}">${user.role === 'admin' ? 'Admin' : 'Anggota'}</span></td><td>${phone}</td><td class="table-date">${escapeHtml(dateLabel(String(user.created_at || '').slice(0, 10), { day: 'numeric', month: 'short', year: 'numeric' }))}</td><td><div style="display:flex;gap:6px;flex-wrap:wrap">${user.role === 'member' ? `<button class="btn btn-secondary btn-small" type="button" data-action="reset-member-password" data-id="${Number(user.id)}" data-name="${escapeHtml(user.name)}">Atur ulang sandi</button>` : '<span class="text-muted" style="font-size:9px">Akun utama</span>'}<button class="btn btn-secondary btn-small" type="button" data-action="edit-member-phone" data-id="${Number(user.id)}" data-name="${escapeHtml(user.name)}" data-phone="${escapeHtml(user.phone || '')}">${icon('edit')} HP</button></div></td></tr>`;
+      const totpBadge = user.totp_enabled ? '<span class="totp-pill" title="Verifikasi 2 Langkah aktif">2FA</span>' : '';
+      return `<tr><td><span class="member-cell"><span class="avatar${user.role === 'admin' ? ' avatar-lime' : ''}">${escapeHtml(initials(user.name))}</span><span><span class="table-title">${escapeHtml(user.name)}</span><span class="table-subtitle">@${escapeHtml(user.username)}</span></span></span></td><td><span class="role-pill${user.role === 'admin' ? ' admin' : ''}">${user.role === 'admin' ? 'Admin' : 'Anggota'}</span>${totpBadge}</td><td>${phone}</td><td class="table-date">${escapeHtml(dateLabel(String(user.created_at || '').slice(0, 10), { day: 'numeric', month: 'short', year: 'numeric' }))}</td><td><div style="display:flex;gap:6px;flex-wrap:wrap">${user.role === 'member' ? `<button class="btn btn-secondary btn-small" type="button" data-action="reset-member-password" data-id="${Number(user.id)}" data-name="${escapeHtml(user.name)}">Atur ulang sandi</button>${user.totp_enabled ? `<button class="btn btn-danger btn-small" type="button" data-action="reset-member-2fa" data-id="${Number(user.id)}" data-name="${escapeHtml(user.name)}">Reset 2FA</button>` : ''}` : '<span class="text-muted" style="font-size:9px">Akun utama</span>'}<button class="btn btn-secondary btn-small" type="button" data-action="edit-member-phone" data-id="${Number(user.id)}" data-name="${escapeHtml(user.name)}" data-phone="${escapeHtml(user.phone || '')}">${icon('edit')} HP</button></div></td></tr>`;
     }).join('');
     return `<div class="page-heading"><div><span class="eyebrow"><i class="eyebrow-dot"></i> akses keluarga</span><h1>Anggota rumah</h1><p>Kelola siapa saja yang bisa mencatat keuangan dan agenda bersama.</p></div><div class="heading-actions"><button class="btn" type="button" data-action="open-user">${icon('plus')} Tambah anggota</button></div></div>
       <div class="grid members-grid"><article class="card list-card"><div class="card-head" style="padding-bottom:14px"><div><h2 class="card-title">Akun yang terdaftar</h2><p class="card-subtitle">${members.length} akun · catatan dibagikan bersama</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Nama pengguna</th><th>Peran</th><th>HP / WhatsApp</th><th>Bergabung</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="5">Belum ada anggota.</td></tr>'}</tbody></table></div></article><aside class="card members-note"><span class="target-glyph">${icon('shield')}</span><h3>Data satu rumah</h3><p>Anggota yang kamu tambahkan akan berbagi daftar transaksi, target pengeluaran, dan pengingat yang sama. Setiap catatan tetap menampilkan siapa yang membuatnya.</p><p style="margin-top:10px;color:#8a9ba0;font-size:10px">Tambahkan nomor HP di setiap anggota agar bisa dipilih sebagai penerima notifikasi WhatsApp di menu Pengaturan.</p><button class="btn-link" type="button" data-page="settings" style="margin-top:13px">Buka pengaturan notifikasi ${icon('arrowRight')}</button></aside></div>`;
@@ -2122,9 +2145,47 @@
           <ol class="steps-list"><li><code>laporan</code> — rekap bulan ini.</li><li><code>laporan bulan lalu</code> atau <code>laporan oktober 2025</code>.</li><li><code>pengeluaran kategori tagihan bulan ini</code>.</li><li><code>target bulan ini</code> — cek sudah sesuai target atau minus.</li><li><code>5 pengeluaran terbesar bulan ini</code> dan <code>transaksi terakhir</code>.</li><li><code>saldo</code> — hanya untuk nomor dengan akses admin.</li></ol>
           <div class="security-tip"><strong>Keamanan:</strong> bot hanya menjawab nomor terdaftar dan tidak pernah menampilkan token. Akses <strong>Admin</strong> memperlihatkan uang masuk dan saldo; pilih <strong>Anggota</strong> bila cukup pengeluaran dan target. Untuk grup, daftarkan ID grup (berakhiran <code>@g.us</code>) — semua anggota grup itu bisa bertanya dengan hak akses yang dipilih untuk grup; sebaiknya pilih <strong>Anggota</strong>.</div>
         </section>` : '';
+    const twoFactor = state.settings?.two_factor || { enabled: Boolean(state.user?.totp_enabled), enabled_at: '', backup_remaining: 0 };
+    const setup2fa = state.totpSetup;
+    const backupCodes = Array.isArray(state.totpBackupCodes) && state.totpBackupCodes.length > 0 ? state.totpBackupCodes : null;
+    const twoFactorPanel = `
+        <section class="card settings-card"><div class="card-head"><div><h2 class="card-title">Verifikasi 2 Langkah (2FA)</h2><p class="settings-description">Lapisan pengaman ekstra saat login dengan kode 6 digit dari aplikasi Authenticator.</p></div><span class="target-glyph">${icon('shield')}</span></div>
+          <div class="connection-banner${twoFactor.enabled ? '' : ' disconnected'}"><i class="connection-led"></i><span>${twoFactor.enabled ? `2FA Aktif · ${Number(twoFactor.backup_remaining || 0)} kode pemulihan darurat tersisa` : 'Belum aktif (opsional) · login memakai kata sandi saja'}</span></div>
+          ${backupCodes ? `<div class="totp-backup-box"><strong style="font-size:12px;color:#6e4b16">Simpan 8 kode pemulihan darurat ini sekarang!</strong><p class="form-note" style="margin:0">Kode ini hanya ditampilkan <strong>satu kali</strong>. Setiap kode bisa dipakai 1x untuk masuk jika HP hilang atau ganti perangkat.</p><div class="totp-backup-grid">${backupCodes.map((c) => `<code class="totp-backup-item">${escapeHtml(c)}</code>`).join('')}</div><div class="settings-actions"><button class="btn btn-secondary btn-small" type="button" data-action="totp-copy-backups">Salin 8 kode</button><button class="btn btn-small" type="button" data-action="totp-dismiss-backups">${icon('check')} Sudah saya simpan</button></div></div>` : ''}
+          ${twoFactor.enabled ? `
+            <form data-form="2fa-disable" class="form-grid" style="margin-top:14px">
+              <div class="field full-span"><label for="tfa-disable-pass">Kata sandi saat ini</label><input class="input" id="tfa-disable-pass" name="current_password" type="password" autocomplete="current-password" required></div>
+              <div class="field full-span"><label for="tfa-disable-code">Kode 6 digit OTP / kode pemulihan</label><input class="input totp-code-input" id="tfa-disable-code" name="code" type="text" placeholder="123456 atau XXXX-XXXX" autocomplete="one-time-code" maxlength="16" required></div>
+              <div class="full-span"><p class="error-text" data-form-error hidden></p><button class="btn btn-danger" type="submit">Nonaktifkan 2FA</button></div>
+            </form>
+          ` : setup2fa ? `
+            <div class="totp-setup-box">
+              <div class="totp-qr-row">
+                ${setup2fa.qr_svg ? `<img class="totp-qr-img" src="${escapeHtml(setup2fa.qr_svg)}" alt="QR Code Authenticator">` : ''}
+                <div class="totp-secret-box">
+                  <span style="font-size:11px;font-weight:700;color:#243a43">1. Scan QR atau salin kunci manual:</span>
+                  <code class="totp-secret-code">${escapeHtml(setup2fa.secret_formatted || setup2fa.secret || '')}</code>
+                  <div><button class="btn btn-secondary btn-small" type="button" data-action="totp-copy-secret">Salin kunci</button></div>
+                  <span class="form-note" style="margin:0">Buka Google Authenticator, Authy, Microsoft Authenticator, atau Bitwarden → Tambah akun → Scan QR / masukkan kunci setup.</span>
+                </div>
+              </div>
+              <form data-form="2fa-enable" class="form-grid">
+                <div class="field full-span"><label for="tfa-enable-code">2. Masukkan kode 6 digit yang muncul di aplikasi</label><input class="input totp-code-input" id="tfa-enable-code" name="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,8}" placeholder="123456" autocomplete="one-time-code" maxlength="8" required></div>
+                <div class="full-span"><p class="error-text" data-form-error hidden></p><div class="settings-actions"><button class="btn" type="submit">${icon('shield')} Aktifkan 2FA sekarang</button><button class="btn btn-secondary" type="button" data-action="totp-cancel-setup">Batal</button></div></div>
+              </form>
+            </div>
+          ` : `
+            <form data-form="2fa-setup" class="form-grid" style="margin-top:14px">
+              <div class="field full-span"><label for="tfa-setup-pass">Konfirmasi kata sandi saat ini</label><input class="input" id="tfa-setup-pass" name="current_password" type="password" placeholder="Masukkan kata sandi untuk mulai mengatur 2FA" autocomplete="current-password" required></div>
+              <div class="full-span"><p class="error-text" data-form-error hidden></p><button class="btn" type="submit">${icon('shield')} Mulai aktifkan 2FA</button></div>
+            </form>
+            <div class="security-tip"><strong>Kenapa perlu 2FA?</strong> Walau kata sandi sampai bocor atau ditebak orang lain, akun tetap terkunci rapat karena kode 6 digit berubah setiap 30 detik hanya di HP kamu. QR dibuat langsung di server sendiri tanpa pihak ketiga.</div>
+          `}
+        </section>`;
     return `<div class="page-heading"><div><span class="eyebrow"><i class="eyebrow-dot"></i> kelola akun</span><h1>Pengaturan</h1><p>Jaga akun tetap aman${isAdmin ? ' dan sambungkan pengingat ke WhatsApp' : ''}.</p></div></div>
-      <div class="grid settings-grid"${isAdmin ? '' : ' style="grid-template-columns:minmax(0,680px)"'}>
+      <div class="grid settings-grid">
         <section class="card settings-card"><div class="card-head"><div><h2 class="card-title">Keamanan akun</h2><p class="settings-description">Sedang masuk sebagai <strong>${escapeHtml(state.user?.name)}</strong> (@${escapeHtml(state.user?.username)}).</p></div><span class="target-glyph">${icon('lock')}</span></div><form data-form="password-change" class="form-grid"><div class="field full-span"><label for="current-password">Kata sandi saat ini</label><input class="input" id="current-password" name="current_password" type="password" autocomplete="current-password" required></div><div class="field full-span"><label for="new-password">Kata sandi baru</label><input class="input" id="new-password" name="new_password" type="password" minlength="12" autocomplete="new-password" placeholder="Minimal 12 karakter (maksimal 72 byte)" required></div><div class="field full-span"><label for="confirm-password">Ulangi kata sandi baru</label><input class="input" id="confirm-password" name="confirm_password" type="password" minlength="12" autocomplete="new-password" required></div><div class="full-span"><p class="error-text" data-form-error hidden></p><button class="btn btn-soft" type="submit">${icon('shield')} Ganti kata sandi</button></div></form><div class="security-tip"><strong>Saran:</strong> gunakan kata sandi unik dan jangan membagikan akun admin. Kata sandi disimpan dalam bentuk hash.</div></section>
+        ${twoFactorPanel}
         ${googleCalendarSettingsMarkup()}
         ${whatsappPanel}
         ${notifyPanel}
@@ -2309,6 +2370,9 @@
     state.reminders = null;
     state.members = null;
     state.settings = null;
+    state.pending2fa = null;
+    state.totpSetup = null;
+    state.totpBackupCodes = null;
     render();
   }
 
@@ -2478,6 +2542,40 @@
       finally { actionButton.disabled = false; actionButton.textContent = prev; }
     } else if (action === 'edit-member-phone') {
       openEditPhoneModal(actionButton.dataset.id, actionButton.dataset.name || 'anggota', actionButton.dataset.phone || '');
+    } else if (action === 'reset-member-2fa') {
+      const mName = actionButton.dataset.name || 'anggota';
+      if (!window.confirm(`Reset Verifikasi 2 Langkah (2FA) milik ${mName}? Anggota dapat masuk kembali hanya dengan kata sandi.`)) return;
+      try {
+        const result = await api('users/reset-2fa', { id: Number(actionButton.dataset.id) });
+        showToast(result.message);
+        state.members = null;
+        await refreshPage(true);
+      } catch (error) { showToast(error.message, 'error'); }
+    } else if (action === 'cancel-2fa') {
+      try {
+        const result = await api('login/2fa/cancel', {});
+        if (result.csrf) state.csrf = result.csrf;
+      } catch { /* ignore */ }
+      state.pending2fa = null;
+      renderLogin();
+    } else if (action === 'totp-cancel-setup') {
+      state.totpSetup = null;
+      renderPageContent();
+    } else if (action === 'totp-copy-secret') {
+      const secretText = state.totpSetup?.secret || '';
+      if (secretText && navigator.clipboard) {
+        await navigator.clipboard.writeText(secretText);
+        showToast('Kunci setup 2FA disalin ke papan klip.');
+      }
+    } else if (action === 'totp-copy-backups') {
+      const list = Array.isArray(state.totpBackupCodes) ? state.totpBackupCodes.join('\n') : '';
+      if (list && navigator.clipboard) {
+        await navigator.clipboard.writeText(list);
+        showToast('8 kode pemulihan darurat berhasil disalin.');
+      }
+    } else if (action === 'totp-dismiss-backups') {
+      state.totpBackupCodes = null;
+      renderPageContent();
     }
   });
 
@@ -2534,10 +2632,28 @@
     try {
       if (kind === 'login') {
         const result = await api('login', data);
+        if (result.requires_2fa) {
+          state.csrf = result.csrf;
+          state.pending2fa = { username: result.username || data.username };
+          showToast(result.message || 'Masukkan kode 6 digit Authenticator.');
+          renderLogin();
+          return;
+        }
         state.user = result.user;
         state.csrf = result.csrf;
+        state.pending2fa = null;
         state.page = 'dashboard';
         showToast(`Halo, ${result.user.name}! Selamat datang.`);
+        await render();
+      } else if (kind === 'login-2fa') {
+        const result = await api('login/2fa', { code: data.code });
+        state.user = result.user;
+        state.csrf = result.csrf;
+        state.pending2fa = null;
+        state.page = 'dashboard';
+        showToast(result.used_backup_code
+          ? `Selamat datang, ${result.user.name}! Kode pemulihan terpakai (sisa ${result.backup_remaining}).`
+          : `Halo, ${result.user.name}! Verifikasi 2 langkah berhasil.`);
         await render();
       } else if (kind === 'transaction') {
         const recordId = form.dataset.mode === 'edit' ? Number(data.id || 0) : 0;
@@ -2603,6 +2719,30 @@
         const result = await api('password/change', { current_password: data.current_password, new_password: data.new_password });
         form.reset();
         showToast(result.message);
+      } else if (kind === '2fa-setup') {
+        const result = await api('2fa/setup', { current_password: data.current_password });
+        state.totpSetup = result;
+        state.totpBackupCodes = null;
+        showToast(result.message);
+        renderPageContent();
+        const enableCode = document.getElementById('tfa-enable-code');
+        if (enableCode) enableCode.focus();
+      } else if (kind === '2fa-enable') {
+        const result = await api('2fa/enable', { code: data.code });
+        state.totpSetup = null;
+        state.totpBackupCodes = result.backup_codes || [];
+        if (state.user) state.user.totp_enabled = true;
+        state.settings = null;
+        showToast(result.message);
+        await refreshPage(true);
+      } else if (kind === '2fa-disable') {
+        const result = await api('2fa/disable', { current_password: data.current_password, code: data.code });
+        state.totpSetup = null;
+        state.totpBackupCodes = null;
+        if (state.user) state.user.totp_enabled = false;
+        state.settings = null;
+        showToast(result.message);
+        await refreshPage(true);
       } else if (kind === 'google-save') {
         const result = await api('google/save', { ...data, enabled: data.enabled === '1', minutes: Number(data.minutes) });
         showToast(result.message);

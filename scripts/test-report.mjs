@@ -49,7 +49,7 @@ assert.equal(content.innerHTML,'new page');
 // Feed requests from the real frontend helper into the real PHP report endpoint.
 const php=new PHP(await loadPHPRuntime(await getPHPLoaderModule()));
 php.mkdirTree('/www/includes'); php.mkdirTree('/www/storage');
-for(const file of ['api.php','includes/app.php','includes/security.php','includes/wa.php','includes/google-calendar.php']) php.writeFile('/www/'+file,fs.readFileSync(file));
+for(const file of ['api.php','includes/app.php','includes/security.php','includes/totp.php','includes/wa.php','includes/google-calendar.php']) php.writeFile('/www/'+file,fs.readFileSync(file));
 const password=randomBytes(16).toString('hex');
 php.writeFile('/www/config.php',`<?php return ['dsn'=>'sqlite:/www/storage/test.sqlite','admin_bootstrap_password'=>'${password}'];`);
 await php.run({code:`<?php require '/www/includes/app.php'; $pdo=app_db();

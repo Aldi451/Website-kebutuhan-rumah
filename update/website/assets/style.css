@@ -744,3 +744,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 .status-cancel { background: #fce8e6; color: #a23832; }
 .reminder-toolbar .filter-tabs { flex-wrap: wrap; }
+
+/* Two-Factor Authentication (2FA TOTP) */
+.totp-setup-box { display: grid; gap: 12px; margin-top: 12px; padding: 14px; border: 1px solid #d9ebe4; border-radius: 14px; background: #f7fcfa; }
+.totp-qr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.totp-qr-img { width: 156px; height: 156px; border-radius: 12px; border: 1px solid #dfece7; background: #fff; padding: 6px; flex: 0 0 auto; image-rendering: pixelated; }
+.totp-secret-box { flex: 1 1 200px; min-width: 0; display: grid; gap: 6px; }
+.totp-secret-code { display: block; padding: 8px 10px; border-radius: 9px; background: #fff; border: 1px dashed #bdd8ce; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 700; letter-spacing: .06em; color: #1f3b44; word-break: break-all; }
+.totp-backup-box { margin-top: 12px; padding: 14px; border-radius: 14px; border: 1px solid #edd9b4; background: #fffaf0; display: grid; gap: 10px; }
+.totp-backup-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.totp-backup-item { padding: 7px 10px; border-radius: 8px; background: #fff; border: 1px solid #ecdcb9; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 700; text-align: center; color: #2b3e45; letter-spacing: .05em; }
+.totp-code-input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 16px !important; font-weight: 700; letter-spacing: .16em; text-align: center; }
+.login-2fa-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: #e8f5f1; color: #1f6350; font-size: 11px; font-weight: 700; margin-bottom: 6px; }
+.login-cancel-btn { width: 100%; margin-top: 8px; justify-content: center; }
+.totp-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; background: #e6f6ef; color: #1d6b52; font-size: 9px; font-weight: 700; margin-left: 5px; }
