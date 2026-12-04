@@ -27,6 +27,7 @@ export const RUNTIME_UPDATE_FILES = [
   // Modul backend PHP (htdocs/includes/)
   'includes/app.php',
   'includes/security.php',
+  'includes/totp.php',
   'includes/wa.php',
   'includes/google-calendar.php',
 

@@ -1,6 +1,13 @@
 <?php
 declare(strict_types=1);
 
+if (!function_exists('app_scalar_string')) {
+    function app_scalar_string(mixed $value, string $default = ''): string
+    {
+        return is_string($value) ? $value : ((is_int($value) || is_float($value)) ? (string) $value : $default);
+    }
+}
+
 // One household calendar, configured by an administrator. Secrets never enter API responses.
 function app_gc_config(): array
 {
@@ -93,10 +100,10 @@ function app_gc_routes(string $action, string $method, array $input, array $user
     app_require_admin($user);
     if ($action === 'google/save' && $method === 'POST') {
         $old = app_gc_config();
-        $c = ['client_id' => trim((string) ($input['client_id'] ?? '')),
-            'client_secret' => trim((string) ($input['client_secret'] ?? '')) ?: ($old['client_secret'] ?? ''),
-            'redirect_uri' => trim((string) ($input['redirect_uri'] ?? '')),
-            'enabled' => !empty($input['enabled']), 'minutes' => (int) ($input['minutes'] ?? 10),
+        $c = ['client_id' => trim(app_scalar_string($input['client_id'] ?? '')),
+            'client_secret' => trim(app_scalar_string($input['client_secret'] ?? '')) ?: ($old['client_secret'] ?? ''),
+            'redirect_uri' => trim(app_scalar_string($input['redirect_uri'] ?? '')),
+            'enabled' => !empty($input['enabled']), 'minutes' => (int) (is_scalar($input['minutes'] ?? null) ? $input['minutes'] : 10),
             'namespace' => $old['namespace'] ?? bin2hex(random_bytes(16))];
         $u = parse_url($c['redirect_uri']);
         if (!$c['client_id'] || !$c['client_secret'] || strlen($c['client_id']) > 300 || strlen($c['client_secret']) > 500 || !filter_var($c['redirect_uri'], FILTER_VALIDATE_URL) || ($u['scheme'] ?? '') !== 'https' || ($u['path'] ?? '') !== '/api.php' || ($u['query'] ?? '') !== 'action=google/callback' || isset($u['fragment']) || isset($u['user']) || !in_array($c['minutes'], [0,5,10,30,60,1440], true)) {
@@ -124,9 +131,10 @@ function app_gc_routes(string $action, string $method, array $input, array $user
         $c = app_gc_config();
         $message = 'Koneksi Google gagal. Coba hubungkan ulang dari Pengaturan.';
         try {
-            if (empty($pending['state']) || !hash_equals($pending['state'], (string) ($_GET['state'] ?? '')) || ($pending['expires'] ?? 0) < time() || !hash_equals($pending['config'], hash('sha256', json_encode($c)))) throw new RuntimeException('Permintaan koneksi tidak valid/kedaluwarsa. Ulangi dari Pengaturan.');
-            if (isset($_GET['error']) || empty($_GET['code'])) throw new RuntimeException('Izin Google dibatalkan. Ulangi dari Pengaturan jika ingin menghubungkan.');
-            $t = app_gc_http('https://oauth2.googleapis.com/token', ['grant_type' => 'authorization_code', 'code' => (string) $_GET['code'], 'client_id' => $c['client_id'], 'client_secret' => $c['client_secret'], 'redirect_uri' => $c['redirect_uri'], 'code_verifier' => $pending['verifier']]);
+            if (empty($pending['state']) || !hash_equals($pending['state'], app_scalar_string($_GET['state'] ?? '')) || ($pending['expires'] ?? 0) < time() || !hash_equals($pending['config'], hash('sha256', json_encode($c)))) throw new RuntimeException('Permintaan koneksi tidak valid/kedaluwarsa. Ulangi dari Pengaturan.');
+            $authCode = app_scalar_string($_GET['code'] ?? '');
+            if (isset($_GET['error']) || $authCode === '') throw new RuntimeException('Izin Google dibatalkan. Ulangi dari Pengaturan jika ingin menghubungkan.');
+            $t = app_gc_http('https://oauth2.googleapis.com/token', ['grant_type' => 'authorization_code', 'code' => $authCode, 'client_id' => $c['client_id'], 'client_secret' => $c['client_secret'], 'redirect_uri' => $c['redirect_uri'], 'code_verifier' => $pending['verifier']]);
             if (empty($t['refresh_token']) || strpos($t['scope'] ?? '', 'https://www.googleapis.com/auth/calendar.events.owned') === false) throw new RuntimeException('Izin kalender/offline belum diberikan. Hubungkan ulang dan setujui izin kalender.');
             app_gc_store('tokens', ['refresh_token' => $t['refresh_token']]);
             app_set_setting('google_calendar_error', '');

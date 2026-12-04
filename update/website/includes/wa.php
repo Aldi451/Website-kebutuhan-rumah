@@ -221,10 +221,10 @@ function app_wa_contact_by_phone(string $phone): ?array
 function app_wa_save_contact(array $input): array
 {
     $id = filter_var($input['id'] ?? null, FILTER_VALIDATE_INT);
-    $phone = app_normalize_whatsapp_target((string) ($input['phone'] ?? ''));
-    $name = trim((string) ($input['name'] ?? ''));
-    $access = strtolower(trim((string) ($input['access'] ?? 'member')));
-    $active = (int) ($input['active'] ?? 1) === 0 ? 0 : 1;
+    $phone = app_normalize_whatsapp_target(app_scalar_string($input['phone'] ?? ''));
+    $name = trim(app_scalar_string($input['name'] ?? ''));
+    $access = strtolower(trim(app_scalar_string($input['access'] ?? 'member', 'member')));
+    $active = (int) (is_scalar($input['active'] ?? null) ? $input['active'] : 1) === 0 ? 0 : 1;
     if ($phone === null) {
         return ['ok' => false, 'message' => 'Nomor WhatsApp tidak valid. Contoh: 08123456789 atau 628123456789.'];
     }
@@ -654,11 +654,11 @@ function app_wa_unknown_reply_allowed(): bool
 function app_wa_is_duplicate(array $payload): bool
 {
     $hash = hash('sha256', json_encode([
-        (string) ($payload['sender'] ?? ''),
-        (string) ($payload['member'] ?? ''),
-        (string) ($payload['message'] ?? ''),
-        (string) ($payload['timestamp'] ?? ''),
-        (string) ($payload['inboxid'] ?? ''),
+        app_scalar_string($payload['sender'] ?? ''),
+        app_scalar_string($payload['member'] ?? ''),
+        app_scalar_string($payload['message'] ?? ''),
+        app_scalar_string($payload['timestamp'] ?? ''),
+        app_scalar_string($payload['inboxid'] ?? ''),
     ]));
     return app_notification_slot(app_db(), 'wa_dedup:' . $hash, 1, 120, time()) > 0;
 }

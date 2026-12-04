@@ -60,8 +60,11 @@ CREATE TABLE IF NOT EXISTS wa_contacts (
     created_at DATETIME NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 5. Nomor HP anggota untuk penerima notifikasi multi-device -----------
+-- 5. Nomor HP anggota & Verifikasi 2 Langkah (2FA TOTP) ---------------
 ALTER TABLE users ADD COLUMN phone VARCHAR(60) NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN totp_secret TEXT NULL;
+ALTER TABLE users ADD COLUMN totp_backup_hashes TEXT NULL;
+ALTER TABLE users ADD COLUMN totp_enabled_at DATETIME NULL;
 
 -- 6. Pengaturan penerima notifikasi disimpan di app_settings sebagai JSON
 --    (wa_notify_max_devices, wa_notify_targets, wa_notify_user_ids, wa_notify_types)

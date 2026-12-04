@@ -8,7 +8,7 @@ try {
     app_db();
     $user = app_user();
     $boot = [
-        'user' => $user ? ['id' => $user['id'], 'username' => $user['username'], 'name' => $user['display_name'], 'role' => $user['role']] : null,
+        'user' => $user ? ['id' => $user['id'], 'username' => $user['username'], 'name' => $user['display_name'], 'role' => $user['role'], 'totp_enabled' => (bool) ($user['totp_enabled'] ?? false)] : null,
         'csrf' => $_SESSION['csrf_token'],
         'timezone' => date_default_timezone_get(),
     ];
@@ -28,14 +28,14 @@ try {
     <meta name="description" content="Catatan keuangan rumah dan pengingat keluarga dalam satu dashboard.">
     <title>Masuk — Catatan keuangan rumah</title>
     <link rel="icon" type="image/svg+xml" href="/assets/brand.svg">
-    <link rel="stylesheet" href="/assets/style.css?v=20">
+    <link rel="stylesheet" href="/assets/style.css?v=21">
     <script nonce="<?= htmlspecialchars(app_csp_nonce(), ENT_QUOTES, 'UTF-8') ?>">
         window.APP_BOOT = <?= json_encode($boot, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?>;
     </script>
     <script defer src="/assets/importer.js?v=3"></script>
     <script defer src="/assets/clipboard-import.js?v=2"></script>
     <script defer src="/assets/calendar.js?v=2"></script>
-    <script defer src="/assets/app.js?v=35"></script>
+    <script defer src="/assets/app.js?v=36"></script>
 </head>
 <body>
     <div id="app" aria-live="polite">

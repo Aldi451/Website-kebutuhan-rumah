@@ -7,7 +7,7 @@ import {getPHPLoaderModule} from '@php-wasm/node-8-2';
 const php = new PHP(await loadPHPRuntime(await getPHPLoaderModule()));
 php.mkdirTree('/www/includes');
 php.mkdirTree('/www/storage');
-for (const file of ['api.php', 'includes/app.php', 'includes/security.php', 'includes/wa.php', 'includes/google-calendar.php']) {
+for (const file of ['api.php', 'includes/app.php', 'includes/security.php', 'includes/totp.php', 'includes/wa.php', 'includes/google-calendar.php']) {
   php.writeFile('/www/' + file, fs.readFileSync(file));
 }
 const password = randomBytes(16).toString('hex');
