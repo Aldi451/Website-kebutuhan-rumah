@@ -20,6 +20,7 @@ const runtimeFiles = [
   'includes/totp.php',
   'includes/wa.php',
   'includes/google-calendar.php',
+  'includes/budget.php',
 ];
 for (const file of runtimeFiles) {
   php.writeFile(`/www/${file}`, fs.readFileSync(file));

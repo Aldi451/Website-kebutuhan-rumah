@@ -238,6 +238,7 @@ foreach ([
     'includes/totp.php' => 'Modul Verifikasi 2 Langkah (2FA Authenticator / TOTP).',
     'includes/wa.php' => 'Modul integrasi Fonnte WhatsApp.',
     'includes/google-calendar.php' => 'Modul integrasi Google Kalender.',
+    'includes/budget.php' => 'Modul anggaran per kategori dan saran Gemini.',
 ] as $nama => $keterangan) {
     if (!is_file($root . '/' . $nama)) {
         $tambah('error', $nama . ' tidak ditemukan', $keterangan, 'Ekstrak ulang update/website-update.zip langsung di dalam folder htdocs.');

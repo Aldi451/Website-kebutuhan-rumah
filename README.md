@@ -9,6 +9,7 @@ Website pribadi bergaya dashboard merchant/fintech: ringkas, bersih, dengan akse
 - **Ubah catatan (edit):** transaksi pada tabel **Keuangan** dan pengingat pada daftar **Pengingat** bisa diedit lewat ikon pensil — nominal, tanggal, kategori, catatan, bahkan jenis transaksi atau jadwal pengingatnya. Bukti foto yang sudah ada tetap tersimpan kecuali kamu memilih foto baru.
 - **Laporan keuangan:** pilih satu tanggal acuan khusus; tabel per kategori otomatis membandingkan Today, Yesterday, variannya, MTD/LMTD, serta YTD/LYTD beserta variannya. Tanggal acuan menggerakkan semua rentang; hasil matriks bisa diunduh sebagai CSV.
 - **Target pengeluaran bulanan:** buat batas belanja untuk bulan yang dipilih dan lihat progres dari total uang keluar.
+- **Anggaran per kategori + saran Gemini (opsional):** bagi estimasi pemasukan ke tiap kategori dalam rupiah atau persen, bandingkan dengan pengeluaran nyata, dan minta usulan pembagian dari AI Gemini supaya cukup tanpa berutang.
 - **Bukti gambar:** foto nota, struk, transfer, atau kondisi barang bisa dilampirkan pada uang masuk/keluar maupun pengingat. Gambar **dikompres dulu di HP/browser** (maksimal 1600 px, ± 20–500 KB) lalu dikompres lagi di server, baru disimpan ke database. Fitur ini **opsional**: kolom bukti bisa dilewati kapan saja, dan bukti bisa ditambah, diganti, atau dihapus belakangan tanpa mengubah catatannya.
 - **Backup & cek database:** menu **Pengaturan** menampilkan jumlah baris tiap tabel dan ukuran bukti gambar yang tersimpan, plus tombol **Unduh backup .sql** untuk menyimpan salinan seluruh data (siap diimpor ke phpMyAdmin).
 - **Pengingat:** simpan judul, tanggal, **jam (opsional)**, kategori, catatan, dan bukti foto opsional, lalu ubah, tandai selesai, atau hapus. Contoh: “Ganti oli motor” tanggal 26 jam 10:30, atau “Bayar tagihan air” tanggal 20 **tanpa jam** (dianggap sepanjang hari).
@@ -542,3 +543,34 @@ Endpoint `categories/list` memerlukan login. Penambahan kategori mengikuti hak a
 **Pemasangan:** backup database terlebih dahulu, upload `includes/app.php`, `api.php`, `assets/app.js`, dan `index.php` bersama-sama (atau ZIP kumulatif). Akun database membutuhkan izin CREATE/INSERT/SELECT untuk master dan penanda migrasi. Jangan mengimpor ulang seluruh dump/schema ke database produksi untuk fitur ini. Skrip SQL di `database/` juga mencantumkan tabel baru untuk instalasi manual. Tes lokal menggunakan SQLite/PHP-WASM; migrasi dan konkurensi MySQL hosting tetap perlu verifikasi staging.
 
 Tes baru: `node scripts/test-categories.mjs` dan `node scripts/test-category-ui.mjs` (backfill idempotent, batas scope, deduplikasi, create/edit/import, invalid input, backup, input manual, escaping, serta respons lookup terlambat).
+
+## Anggaran per kategori dan saran Gemini
+
+Menu **Anggaran** dipakai untuk membagi pemasukan sebelum uangnya terpakai, supaya pengeluaran sebulan cukup tanpa berutang.
+
+1. Admin mengisi **estimasi pemasukan** bulan itu.
+2. Isi estimasi tiap kategori dengan **rupiah atau persen**; pasangannya dihitung otomatis. Baris yang diisi persen ikut berubah ketika pemasukan diubah, baris rupiah tetap. Untuk memulai cepat, salin rencana bulan lalu, pakai rata-rata tiga bulan terakhir (hanya bulan yang punya catatan), atau pakai daftar kategori.
+3. Halaman menampilkan total rencana, uang yang sudah terpakai per kategori, dan sisa untuk cadangan. Pengeluaran di luar rencana atau yang melewati batas kategori ikut mengurangi sisa.
+4. Muncul peringatan bila rencana melebihi pemasukan, bila pengeluaran nyata membuat pemasukan kurang, atau bila cadangan di bawah 10%. Rencana yang melebihi pemasukan tetap bisa disimpan untuk dirapikan, tetapi tidak dijadikan target bulanan.
+5. Centang **Jadikan total rencana sebagai target** agar kartu target di Ringkasan, Keuangan, dan bot WhatsApp memakai angka yang sama.
+
+Anggota rumah dapat melihat rencana dan saran, tetapi hanya admin yang dapat mengubahnya.
+
+### Mengaktifkan saran Gemini (opsional)
+
+1. Buat API key di <https://aistudio.google.com/apikey>.
+2. Tempel di **Pengaturan → Saran AI Gemini**, lalu simpan. Key baru bisa butuh sekitar satu menit sampai aktif.
+3. Di **Anggaran**, pilih **Minta saran Gemini**. Usulan muncul di samping rencana dan baru berlaku setelah **Terapkan ke rencana** lalu **Simpan rencana**.
+
+Hal yang perlu diketahui:
+
+- Model bawaan `gemini-helium`; namanya bisa diganti di Pengaturan bila Google menghentikannya. Alternatif lewat `config.php`: `gemini_api_key` dan `gemini_model` (nilai di Pengaturan didahulukan).
+- Yang dikirim ke Google: bulan, tanggal hari ini, estimasi pemasukan, serta nama dan total tiap kategori. Judul transaksi, catatan, foto, dan nama anggota tidak dikirim. Pada paket gratis, Google dapat memakai data itu untuk mengembangkan produknya; paket berbayar tidak. Permintaan dikirim dengan `store: false`.
+- Total usulan dihitung ulang di server. Usulan yang lebih kecil dari uang yang sudah terpakai dinaikkan, kategori yang tidak dibahas dipertahankan, dan usulan yang melebihi pemasukan diberi peringatan. Saran AI tetap bisa keliru.
+- API key tidak pernah dikirim kembali ke browser, dan terenkripsi di database bila `app_encryption_key` diisi.
+- Maksimal 10 permintaan saran per 15 menit untuk satu rumah, di luar kuota Google.
+- Hosting harus mengizinkan koneksi keluar HTTPS ke `generativelanguage.googleapis.com`. Preview `npm start` tidak punya akses internet, jadi saran Gemini hanya bisa diuji di hosting.
+
+**Pemasangan:** tabel `budget_plans` dan `budget_items` dibuat otomatis. File baru `includes/budget.php` wajib diunggah bersama `api.php`, `includes/app.php`, `includes/security.php`, `assets/app.js`, `assets/style.css`, dan `index.php` (atau pakai ZIP kumulatif).
+
+Tes: `node scripts/test-budget.mjs`. Jawaban Gemini di tes ini adalah contoh buatan; panggilan nyata dan MySQL hosting perlu dicoba setelah diunggah.

@@ -16,14 +16,14 @@ Tidak perlu mengunggah atau memilih file satu per satu. Seluruh skrip yang perlu
 
 ---
 
-## 2. Daftar Lengkap 21 Berkas di Dalam `website-update.zip`
+## 2. Daftar Lengkap 23 Berkas di Dalam `website-update.zip`
 
 Jika Anda ingin tahu persis skrip apa saja yang ikut diperbarui saat mengekstrak `website-update.zip` (atau jika File Manager hosting Anda tidak mendukung fitur Extract ZIP sehingga perlu upload dari folder `update/website/`):
 
 ### A. Folder Utama (`htdocs/`)
 | Berkas di ZIP | Tujuan di Hosting | Fungsi Pembaruan |
 | --- | --- | --- |
-| `index.php` | `htdocs/index.php` | Halaman utama dashboard, CSP nonce, & versi cache aset terbaru (`?v=35` / `?v=20`) |
+| `index.php` | `htdocs/index.php` | Halaman utama dashboard, CSP nonce, & versi cache aset terbaru (`?v=38` / `?v=22`) |
 | `api.php` | `htdocs/api.php` | Seluruh endpoint API, anti-lockout login, otorisasi admin/anggota, & keamanan lampiran |
 | `whatsapp.php` | `htdocs/whatsapp.php` | Endpoint webhook bot WhatsApp Fonnte (batas ukuran & validasi ketat) |
 | `cron.php` | `htdocs/cron.php` | Endpoint pengingat otomatis & laporan bulanan (klaim atomik anti-dobel kirim) |
@@ -38,7 +38,9 @@ Jika Anda ingin tahu persis skrip apa saja yang ikut diperbarui saat mengekstrak
 | `includes/app.php` | `htdocs/includes/app.php` | Skema database otomatis, cookie `__Host-` HTTPS, enkripsi setting transparan, & pembersih EXIF |
 | `includes/security.php` | `htdocs/includes/security.php` | Enkripsi AEAD (`AES-256-GCM`), anti-lockout login `(IP+akun)`, & validasi Host/Proxy |
 | `includes/wa.php` | `htdocs/includes/wa.php` | Integrasi Fonnte, URL publik aman, & deduplikasi pesan atomik |
+| `includes/totp.php` | `htdocs/includes/totp.php` | Verifikasi 2 langkah (2FA) |
 | `includes/google-calendar.php` | `htdocs/includes/google-calendar.php` | Integrasi OAuth & sinkronisasi agenda Google Kalender |
+| `includes/budget.php` | `htdocs/includes/budget.php` | Anggaran per kategori & saran alokasi dari Gemini |
 | `includes/.htaccess` | `htdocs/includes/.htaccess` | Menolak akses langsung dari browser ke folder `includes/` |
 
 ### C. Folder Tampilan & Skrip Frontend (`htdocs/assets/`)

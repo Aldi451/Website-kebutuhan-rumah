@@ -25,6 +25,8 @@ function app_config(): array
         'timezone' => 'Asia/Jakarta',
         'fonnte_token' => '',
         'fonnte_target' => '',
+        'gemini_api_key' => '',
+        'gemini_model' => '',
         'telegram_backup_secret' => '',
         'cron_secret' => '',
         'admin_bootstrap_password' => '',
@@ -169,6 +171,27 @@ function app_schema_statements(bool $mysql): array
         amount {$money},
         updated_by {$int},
         updated_at DATETIME NOT NULL
+    ){$engine}";
+
+    // Rencana pengeluaran bulanan. basis 'percent' menyimpan persentase dari pemasukan dalam
+    // basis poin (1% = 100); amount selalu berisi nominal rupiah hasil akhirnya.
+    $statements[] = "CREATE TABLE IF NOT EXISTS budget_plans (
+        month_key CHAR(7) NOT NULL PRIMARY KEY,
+        income {$money},
+        advice_json TEXT NULL,
+        updated_by {$int},
+        updated_at DATETIME NOT NULL
+    ){$engine}";
+
+    $statements[] = "CREATE TABLE IF NOT EXISTS budget_items (
+        id {$id},
+        month_key CHAR(7) NOT NULL,
+        category VARCHAR(40) NOT NULL,
+        category_key VARCHAR(64) NOT NULL,
+        basis VARCHAR(8) NOT NULL DEFAULT 'amount',
+        percent_bp {$int},
+        amount {$money},
+        UNIQUE (month_key, category_key)
     ){$engine}";
 
     // has_time = 1 bila pengguna menentukan jam; 0 bila pengingatnya "sepanjang hari"
@@ -1048,7 +1071,7 @@ function app_format_amount(mixed $amount): string
 
 function app_database_tables(): array
 {
-    return ['users', 'transactions', 'monthly_targets', 'reminders', 'attachments', 'wa_contacts', 'app_settings', 'categories'];
+    return ['users', 'transactions', 'monthly_targets', 'budget_plans', 'budget_items', 'reminders', 'attachments', 'wa_contacts', 'app_settings', 'categories'];
 }
 
 function app_database_summary(): array
@@ -1358,12 +1381,18 @@ app_security_headers();
 
 
 /** Stable case/space key; no collation-dependent duplicate names within a type. */
+function app_category_key(string $name): string
+{
+    $name = trim(preg_replace('/\s+/u', ' ', $name) ?? $name);
+    return hash('sha256', function_exists('mb_strtolower') ? mb_strtolower($name, 'UTF-8') : strtolower($name));
+}
+
 function app_category_name(PDO $pdo, string $type, string $name): string
 {
     if (!in_array($type, ['income', 'expense', 'reminder'], true)) throw new RuntimeException('Jenis kategori tidak valid.');
     $name = trim(preg_replace('/\s+/u', ' ', $name) ?? '');
     if ($name === '' || strlen($name) > 40) throw new RuntimeException('Kategori wajib diisi, maksimal 40 byte.');
-    $key = hash('sha256', function_exists('mb_strtolower') ? mb_strtolower($name, 'UTF-8') : strtolower($name));
+    $key = app_category_key($name);
     $mysql = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql';
     $sql = $mysql
         ? 'INSERT INTO categories (category_type, name, name_key) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE name_key = VALUES(name_key)'

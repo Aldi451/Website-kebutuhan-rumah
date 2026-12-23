@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/includes/app.php';
 require_once __DIR__ . '/includes/google-calendar.php';
+require_once __DIR__ . '/includes/budget.php';
 app_allow_methods(['GET', 'POST']);
 app_start_session();
 
@@ -175,6 +176,7 @@ try {
 
     $user = app_require_user();
     app_gc_routes($action, $method, $input, $user);
+    app_budget_routes($pdo, $action, $method, $input, $user, $now);
 
     // Mengirim gambar bukti apa adanya (bukan JSON). Dipakai oleh <img> di halaman bukti.
     if ($action === 'attachment' && $method === 'GET') {
@@ -949,16 +951,7 @@ try {
         if (!app_valid_month($month) || $amount === false || $amount < 1 || $amount > 999999999999) {
             app_json(['ok' => false, 'message' => 'Bulan dan target harus diisi dengan benar.'], 422);
         }
-        $update = $pdo->prepare('UPDATE monthly_targets SET amount = :amount, updated_by = :user, updated_at = :updated WHERE month_key = :month');
-        $update->execute([':amount' => $amount, ':user' => $user['id'], ':updated' => $now, ':month' => $month]);
-        if ($update->rowCount() === 0) {
-            $exists = $pdo->prepare('SELECT COUNT(*) FROM monthly_targets WHERE month_key = :month');
-            $exists->execute([':month' => $month]);
-            if ((int) $exists->fetchColumn() === 0) {
-                $insert = $pdo->prepare('INSERT INTO monthly_targets (month_key, amount, updated_by, updated_at) VALUES (:month, :amount, :user, :updated)');
-                $insert->execute([':month' => $month, ':amount' => $amount, ':user' => $user['id'], ':updated' => $now]);
-            }
-        }
+        app_save_monthly_target($pdo, $month, $amount, (int) $user['id'], $now);
         app_json(['ok' => true, 'message' => 'Target bulan ini berhasil diperbarui.']);
     }
 
@@ -1548,6 +1541,7 @@ try {
                 'backup_remaining' => is_array($backupArr) ? count($backupArr) : 0,
             ],
             'google_calendar' => $isAdmin ? app_gc_status() : null,
+            'gemini' => $isAdmin ? app_gemini_status() : null,
             'can_manage_whatsapp' => $isAdmin,
             'whatsapp' => [
                 'connected' => $credentials['token'] !== '' && $credentials['target'] !== '',

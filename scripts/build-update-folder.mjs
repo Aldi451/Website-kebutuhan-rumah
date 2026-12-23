@@ -30,6 +30,7 @@ export const RUNTIME_UPDATE_FILES = [
   'includes/totp.php',
   'includes/wa.php',
   'includes/google-calendar.php',
+  'includes/budget.php',
 
   // Aset frontend (htdocs/assets/)
   'assets/app.js',

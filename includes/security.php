@@ -105,7 +105,7 @@ function app_configured_base_url(?array $config = null, ?array $server = null): 
 /** Setting keys that hold credentials/secrets and should be encrypted at rest when configured. */
 function app_sensitive_setting_keys(): array
 {
-    return ['fonnte_token', 'google_calendar_config', 'google_calendar_tokens', 'wa_webhook_secret'];
+    return ['fonnte_token', 'google_calendar_config', 'google_calendar_tokens', 'wa_webhook_secret', 'gemini_api_key'];
 }
 
 function app_encryption_key_bytes(?array $config = null): ?string

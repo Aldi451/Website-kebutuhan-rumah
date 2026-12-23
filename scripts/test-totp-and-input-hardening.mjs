@@ -15,6 +15,7 @@ for (const file of [
   'includes/totp.php',
   'includes/wa.php',
   'includes/google-calendar.php',
+  'includes/budget.php',
 ]) {
   php.writeFile('/www/' + file, fs.readFileSync(file));
 }

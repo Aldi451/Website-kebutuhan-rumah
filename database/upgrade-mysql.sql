@@ -82,3 +82,24 @@ CREATE TABLE IF NOT EXISTS categories (
     name_key VARCHAR(64) NOT NULL,
     UNIQUE (category_type, name_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Rencana pengeluaran per kategori -------------------------------------
+-- percent_bp = persentase dari pemasukan dalam basis poin (1% = 100).
+CREATE TABLE IF NOT EXISTS budget_plans (
+    month_key CHAR(7) NOT NULL PRIMARY KEY,
+    income BIGINT UNSIGNED NOT NULL,
+    advice_json TEXT NULL,
+    updated_by INT UNSIGNED NOT NULL,
+    updated_at DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS budget_items (
+    id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    month_key CHAR(7) NOT NULL,
+    category VARCHAR(40) NOT NULL,
+    category_key VARCHAR(64) NOT NULL,
+    basis VARCHAR(8) NOT NULL DEFAULT 'amount',
+    percent_bp INT UNSIGNED NOT NULL,
+    amount BIGINT UNSIGNED NOT NULL,
+    UNIQUE (month_key, category_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

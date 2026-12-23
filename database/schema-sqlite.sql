@@ -45,6 +45,27 @@ CREATE TABLE IF NOT EXISTS monthly_targets (
     updated_at DATETIME NOT NULL
 );
 
+-- Rencana pengeluaran per kategori -------------------------------------
+-- percent_bp = persentase dari pemasukan dalam basis poin (1% = 100).
+CREATE TABLE IF NOT EXISTS budget_plans (
+    month_key CHAR(7) NOT NULL PRIMARY KEY,
+    income INTEGER NOT NULL,
+    advice_json TEXT NULL,
+    updated_by INTEGER NOT NULL,
+    updated_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS budget_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    month_key CHAR(7) NOT NULL,
+    category VARCHAR(40) NOT NULL,
+    category_key VARCHAR(64) NOT NULL,
+    basis VARCHAR(8) NOT NULL DEFAULT 'amount',
+    percent_bp INTEGER NOT NULL,
+    amount INTEGER NOT NULL,
+    UNIQUE (month_key, category_key)
+);
+
 CREATE TABLE IF NOT EXISTS reminders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title VARCHAR(120) NOT NULL,
