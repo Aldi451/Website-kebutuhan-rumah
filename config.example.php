@@ -53,6 +53,11 @@ return [
     'fonnte_token' => '',
     'fonnte_target' => '',
 
+    // Opsional. Saran anggaran dari Gemini (https://aistudio.google.com/apikey).
+    // Lebih mudah diatur dari menu Pengaturan setelah login admin; nilai di sana didahulukan.
+    'gemini_api_key' => '',
+    'gemini_model' => '',
+
     // Secret HMAC untuk Worker backup Telegram eksternal (minimal 32 karakter acak).
     // Isi hanya di config.php hosting; nilainya harus sama dengan secret di Cloudflare Worker.
     'telegram_backup_secret' => '',

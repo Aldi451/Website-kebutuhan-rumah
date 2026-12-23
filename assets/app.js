@@ -18,6 +18,9 @@
     dashboardMonth: currentMonth(),
     finance: null,
     financeMonth: currentMonth(),
+    budget: null,
+    budgetMonth: currentMonth(),
+    budgetDraft: null,
     transactionFilter: 'all',
     reminders: null,
     reminderFilter: 'all',
@@ -79,6 +82,7 @@
   const NAV_ITEMS = [
     { id: 'dashboard', label: 'Ringkasan', icon: 'home' },
     { id: 'finance', label: 'Keuangan', icon: 'wallet' },
+    { id: 'budget', label: 'Anggaran', icon: 'target' },
     { id: 'report', label: 'Laporan', icon: 'chart' },
     { id: 'reminders', label: 'Pengingat', icon: 'bell' },
     { id: 'members', label: 'Anggota', icon: 'users', admin: true },
@@ -1440,7 +1444,7 @@
   }
 
   function pageTitle(page = state.page) {
-    return ({ dashboard: 'Ringkasan', finance: 'Keuangan', report: 'Laporan keuangan', reminders: 'Pengingat', members: 'Anggota rumah', settings: 'Pengaturan' })[page] || 'Ringkasan';
+    return ({ dashboard: 'Ringkasan', finance: 'Keuangan', budget: 'Anggaran', report: 'Laporan keuangan', reminders: 'Pengingat', members: 'Anggota rumah', settings: 'Pengaturan' })[page] || 'Ringkasan';
   }
 
   function brandMarkup() {
@@ -1532,6 +1536,7 @@
     const requestedPage = state.page;
     const requestedDashboardMonth = requestedPage === 'dashboard' ? (state.dashboardMonth || currentMonth()) : '';
     const requestedReportKey = requestedPage === 'report' ? reportRequestKey() : '';
+    const requestedBudgetMonth = state.budgetMonth;
     if (showLoading || !cacheReadyForPage()) content.innerHTML = loadingMarkup();
     try {
       if (state.page === 'dashboard') {
@@ -1540,6 +1545,12 @@
         state.dashboard = dashboard;
       } else if (state.page === 'finance') {
         state.finance = await api(`transactions&month=${encodeURIComponent(state.financeMonth)}`);
+      } else if (state.page === 'budget') {
+        const budget = await api(`budget&month=${encodeURIComponent(requestedBudgetMonth)}`);
+        if (state.page !== requestedPage || state.budgetMonth !== requestedBudgetMonth) return;
+        state.budget = budget;
+        // Ketikan yang belum disimpan tidak boleh hilang karena data dimuat ulang.
+        if (!state.budgetDraft?.dirty || state.budgetDraft.month !== budget.month) state.budgetDraft = budgetDraftFrom(budget);
       } else if (state.page === 'report') {
         const report = await api(`report&${requestedReportKey}`);
         // Ignore a late response after another date/filter was selected or the
@@ -1561,6 +1572,7 @@
     } catch (error) {
       if (state.page !== requestedPage
         || (requestedPage === 'dashboard' && (state.dashboardMonth || currentMonth()) !== requestedDashboardMonth)
+        || (requestedPage === 'budget' && state.budgetMonth !== requestedBudgetMonth)
         || (requestedPage === 'report' && reportRequestKey() !== requestedReportKey)) return;
       if (state.user) {
         content.innerHTML = `<div class="page-heading"><div><span class="eyebrow"><i class="eyebrow-dot"></i> ada kendala</span><h1>${escapeHtml(pageTitle())}</h1><p>${escapeHtml(error.message)}</p></div><button class="btn btn-secondary" data-action="retry" type="button">Coba lagi</button></div>`;
@@ -1582,6 +1594,7 @@
   function cacheReadyForPage() {
     return (state.page === 'dashboard' && !!state.dashboard && state.dashboard.month === (state.dashboardMonth || currentMonth())) ||
       (state.page === 'finance' && !!state.finance && state.finance.month === state.financeMonth) ||
+      (state.page === 'budget' && !!state.budget && state.budget.month === state.budgetMonth) ||
       (state.page === 'report' && !!state.report && state.reportKey === reportRequestKey()) ||
       (state.page === 'reminders' && !!state.reminders) ||
       (state.page === 'members' && !!state.members) ||
@@ -1610,6 +1623,7 @@
     syncReminderBadges();
     if (state.page === 'dashboard') content.innerHTML = dashboardMarkup();
     else if (state.page === 'finance') content.innerHTML = financeMarkup();
+    else if (state.page === 'budget') content.innerHTML = budgetMarkup();
     else if (state.page === 'report') content.innerHTML = reportMarkup();
     else if (state.page === 'reminders') content.innerHTML = remindersMarkup();
     else if (state.page === 'members') content.innerHTML = membersMarkup();
@@ -1655,6 +1669,9 @@
       state.dashboard = null;
       refreshPage(true);
     });
+    const budgetMonthInput = content.querySelector('[data-budget-month]');
+    if (budgetMonthInput) budgetMonthInput.addEventListener('change', () => changeBudgetMonth(budgetMonthInput.value));
+    content.querySelectorAll('[data-budget-month-step]').forEach((button) => button.addEventListener('click', () => changeBudgetMonth(shiftMonth(state.budgetMonth, Number(button.dataset.budgetMonthStep)))));
     const monthInput = content.querySelector('[data-month-filter]');
     if (monthInput) monthInput.addEventListener('change', () => {
       state.financeMonth = monthInput.value || currentMonth();
@@ -1799,6 +1816,351 @@
           ${state.user?.role === 'admin' ? `<form class="target-input-row" data-form="target"><input type="hidden" name="month" value="${escapeHtml(month)}"><div class="field"><label for="target-amount">Nominal target bulan ini</label><div class="input-wrap"><input class="input" id="target-amount" name="amount" type="number" min="1" step="1" value="${target || ''}" placeholder="Contoh: 5000000" required></div></div><button class="btn btn-soft" type="submit" style="width:100%;margin-top:11px">${target ? 'Perbarui target' : 'Simpan target'}</button><p class="target-footnote">Persentase target dihitung dari jumlah uang keluar yang dicatat bulan ini.</p></form>` : `<p class="target-footnote" style="margin-top:11px">Target pengeluaran bulanan diatur oleh admin rumah.</p>`}
         </aside>
       </div>`;
+  }
+
+  /* ---------------------------------------------------------------- *
+   * Anggaran: estimasi per kategori, persentase, dan saran Gemini
+   * ---------------------------------------------------------------- */
+
+  const BUDGET_MAX_ITEMS = 40;
+
+  function budgetKey(name) {
+    return String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  // "1.500.000", "Rp 1.500.000" dan "1500000,00" sama-sama 1500000. NaN bila bukan angka.
+  function parseRupiah(value) {
+    let text = String(value ?? '').replace(/^\s*rp\.?/i, '').replace(/\s/g, '');
+    if (!text) return 0;
+    if (!/^\d[\d.,]*$/.test(text)) return NaN;
+    text = text.replace(/,\d{1,2}$/, '').replace(/^(\d{4,})\.\d{1,2}$/, '$1');
+    return Number(text.replace(/[.,]/g, ''));
+  }
+
+  // Persentase disimpan sebagai basis poin (12,5% = 1250) supaya tidak ada galat pecahan.
+  function parsePercentBp(value) {
+    const text = String(value ?? '').trim().replace('%', '').trim().replace(',', '.');
+    if (!text) return 0;
+    return /^\d{1,3}(\.\d*)?$/.test(text) ? Math.round(Number(text) * 100) : NaN;
+  }
+
+  function rupiahInput(value) {
+    return Number(value) > 0 ? new Intl.NumberFormat('id-ID').format(Number(value)) : '';
+  }
+
+  function percentText(bp) {
+    return new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 }).format(Number(bp || 0) / 100);
+  }
+
+  // Pembulatan ke bawah, sama seperti server, agar 100% tidak melebihi pemasukan.
+  function budgetItemAmount(item, income) {
+    return item.basis === 'percent' ? Math.floor((income || 0) * item.percent_bp / 10000) : item.amount;
+  }
+
+  function budgetItemBp(item, income) {
+    if (item.basis === 'percent') return item.percent_bp;
+    return income > 0 ? Math.round(item.amount / income * 10000) : 0;
+  }
+
+  function copyBudgetItems(items) {
+    return (items || []).map((item) => ({ category: item.category, basis: item.basis === 'percent' ? 'percent' : 'amount', percent_bp: Number(item.percent_bp || 0), amount: Number(item.amount || 0) }));
+  }
+
+  function budgetDraftFrom(view) {
+    const items = copyBudgetItems(view.plan?.items);
+    const planned = items.reduce((sum, item) => sum + item.amount, 0);
+    const target = Number(view.target || 0);
+    return { month: view.month, income: Number(view.plan?.income || 0), items, setTarget: target === 0 || target === planned, dirty: false };
+  }
+
+  function budgetTotals(draft = state.budgetDraft) {
+    const income = Number(draft.income) || 0;
+    const planned = draft.items.reduce((sum, item) => sum + (Number(budgetItemAmount(item, income)) || 0), 0);
+    // Yang sudah lewat batas atau di luar rencana ikut memakan pemasukan, jadi sisa dihitung dari sini.
+    const keys = new Set(draft.items.map((item) => budgetKey(item.category)));
+    const extra = draft.items.reduce((sum, item) => sum + Math.max(0, budgetActual(item.category) - (Number(budgetItemAmount(item, income)) || 0)), 0)
+      + (state.budget?.actual?.categories || []).reduce((sum, row) => sum + (keys.has(budgetKey(row.category)) ? 0 : Number(row.total)), 0);
+    return { income, planned, extra, left: income - planned - extra };
+  }
+
+  function budgetActual(category) {
+    const key = budgetKey(category);
+    return Number((state.budget?.actual?.categories || []).find((row) => budgetKey(row.category) === key)?.total || 0);
+  }
+
+  function budgetSummaryMarkup() {
+    const { income, planned, extra, left } = budgetTotals();
+    const spent = Number(state.budget?.actual?.expense || 0);
+    const share = income > 0 ? Math.round(planned / income * 10000) : 0;
+    const usage = planned > 0 ? Math.min(100, Math.round(spent / planned * 100)) : 0;
+    const over = income > 0 && left < 0;
+    let note = '';
+    if (!income) note = '';
+    else if (planned > income) note = `<div class="budget-alert danger" role="status">${icon('info')}<span><strong>Rencana melebihi pemasukan ${money(planned - income)}.</strong> Tanpa dikurangi, selisih ini harus ditutup dari tabungan atau utang.</span></div>`;
+    else if (over) note = `<div class="budget-alert danger" role="status">${icon('info')}<span><strong>Pemasukan kurang ${money(-left)} bila rencana ini dijalankan.</strong> Penyebabnya ${money(extra)} sudah terpakai di luar atau melewati rencana.</span></div>`;
+    else if (planned > 0 && left < income * 0.1) note = `<div class="budget-alert" role="status">${icon('info')}<span>Rencana masih cukup, tetapi cadangannya di bawah 10% pemasukan. Biaya tak terduga bisa membuat anggaran jebol.</span></div>`;
+    return `<div class="grid finance-top-grid">
+        <article class="card finance-metric"><span class="stat-label">${icon('target')} Total rencana</span><div class="stat-value">${money(planned)}</div><div class="stat-helper">${income > 0 ? `${percentText(share)}% dari pemasukan ${money(income)}` : 'Isi estimasi pemasukan dulu'}</div></article>
+        <article class="card finance-metric"><span class="stat-label"><span class="legend-dot expense"></span> Sudah terpakai</span><div class="stat-value">${money(spent)}</div><div class="stat-helper">${planned > 0 ? (spent > planned ? `${money(spent - planned)} di atas rencana` : `${usage}% dari rencana`) : 'Dari transaksi yang tercatat'}</div></article>
+        <article class="card finance-metric"><span class="stat-label"><span class="legend-dot"></span> ${over ? 'Kekurangan' : 'Sisa untuk cadangan'}</span><div class="stat-value${over ? ' budget-negative' : ''}">${money(Math.abs(income > 0 ? left : 0))}</div><div class="stat-helper">${income > 0 ? `${percentText(Math.round(Math.abs(left) / income * 10000))}% dari pemasukan${extra > 0 ? ` · sudah dikurangi ${money(extra)} di luar atau lewat rencana` : ''}` : 'Pemasukan dikurangi rencana'}</div></article>
+      </div>${note}`;
+  }
+
+  function budgetUsageMarkup(item) {
+    const amount = Number(budgetItemAmount(item, state.budgetDraft.income)) || 0;
+    const spent = budgetActual(item.category);
+    const average = Number((state.budget?.history?.categories || []).find((row) => budgetKey(row.category) === budgetKey(item.category))?.average || 0);
+    const over = spent > amount;
+    const width = amount > 0 ? Math.min(100, spent / amount * 100) : (spent > 0 ? 100 : 0);
+    const status = over ? `<b class="budget-negative">lewat ${money(spent - amount)}</b>` : `sisa ${money(amount - spent)}`;
+    return `<div class="report-category-bar${over ? ' over' : ''}"><span style="width:${width}%"></span></div><small>Terpakai ${money(spent)} · ${status}${average > 0 ? ` · biasanya ${money(average)}/bulan` : ''}</small>`;
+  }
+
+  function budgetRowMarkup(item, index) {
+    const income = state.budgetDraft.income;
+    const label = escapeHtml(item.category || `baris ${index + 1}`);
+    return `<div class="budget-row">
+      <input class="input budget-name" data-budget-field="category" data-index="${index}" list="budget-category-options" maxlength="40" value="${escapeHtml(item.category)}" placeholder="Nama kategori" aria-label="Kategori baris ${index + 1}" autocomplete="off">
+      <div class="input-wrap budget-money"><span class="input-prefix">Rp</span><input class="input" data-budget-field="amount" data-index="${index}" inputmode="numeric" value="${rupiahInput(budgetItemAmount(item, income))}" placeholder="0" aria-label="Nominal ${label}" autocomplete="off"></div>
+      <div class="input-wrap budget-percent"><input class="input" data-budget-field="percent" data-index="${index}" inputmode="decimal" value="${budgetItemBp(item, income) ? percentText(budgetItemBp(item, income)).replace(/\./g, '') : ''}" placeholder="0" aria-label="Persentase ${label}" autocomplete="off"><span class="input-suffix">%</span></div>
+      <button class="table-action" type="button" data-action="budget-remove" data-index="${index}" aria-label="Hapus ${label} dari rencana" title="Hapus dari rencana">${icon('trash')}</button>
+      <div class="budget-usage" data-budget-usage="${index}">${budgetUsageMarkup(item)}</div>
+    </div>`;
+  }
+
+  function budgetUnplannedMarkup(canEdit) {
+    const planned = new Set(state.budgetDraft.items.map((item) => budgetKey(item.category)));
+    const rows = (state.budget?.actual?.categories || []).filter((row) => Number(row.total) > 0 && !planned.has(budgetKey(row.category)));
+    if (!rows.length || !state.budgetDraft.items.length) return '';
+    return `<div class="budget-unplanned"><strong>Terpakai di luar rencana</strong>${rows.map((row) => `<div><span>${escapeHtml(row.category)} · ${money(row.total)}</span>${canEdit ? `<button class="btn-link" type="button" data-action="budget-add-unplanned" data-category="${escapeHtml(row.category)}">${icon('plus')} Masukkan</button>` : ''}</div>`).join('')}</div>`;
+  }
+
+  function budgetStarterMarkup() {
+    const view = state.budget;
+    const buttons = [
+      view.previous?.items?.length ? `<button class="btn btn-secondary" type="button" data-action="budget-fill" data-source="previous">${icon('repeat')} Salin rencana bulan lalu</button>` : '',
+      view.history?.categories?.length ? `<button class="btn btn-secondary" type="button" data-action="budget-fill" data-source="history">${icon('chart')} Pakai rata-rata 3 bulan terakhir</button>` : '',
+      `<button class="btn btn-secondary" type="button" data-action="budget-fill" data-source="categories">${icon('clipboard')} Pakai daftar kategori</button>`,
+    ].join('');
+    return `<div class="budget-starter"><strong>Belum ada kategori untuk bulan ini</strong><p>Pilih titik awal, lalu sesuaikan angkanya.</p><div>${buttons}</div></div>`;
+  }
+
+  function budgetEditorMarkup() {
+    const draft = state.budgetDraft;
+    const view = state.budget;
+    const target = Number(view.target || 0);
+    const hints = [
+      Number(view.actual?.income) > 0 ? `Tercatat masuk bulan ini ${money(view.actual.income)}` : '',
+      Number(view.history?.income) > 0 ? `rata-rata sebelumnya ${money(view.history.income)}` : '',
+    ].filter(Boolean).join(' · ');
+    return `<article class="card budget-card"><form data-form="budget">
+      <div class="budget-income field"><label for="budget-income">Estimasi pemasukan ${escapeHtml(monthLabel(draft.month))}</label><div class="input-wrap budget-money"><span class="input-prefix">Rp</span><input class="input" id="budget-income" data-budget-field="income" inputmode="numeric" value="${rupiahInput(draft.income)}" placeholder="Contoh: 8.000.000" autocomplete="off"></div>${hints ? `<p class="form-note">${escapeHtml(hints)}</p>` : ''}</div>
+      <div class="budget-list-head"><h2 class="card-title">Estimasi per kategori</h2><p class="card-subtitle">Isi rupiah atau persen; pasangannya dihitung otomatis. Baris yang diisi persen ikut berubah saat pemasukan berubah.</p></div>
+      ${draft.items.length ? `<div class="budget-rows">${draft.items.map(budgetRowMarkup).join('')}</div>` : budgetStarterMarkup()}
+      <datalist id="budget-category-options">${(view.categories || []).map((name) => `<option value="${escapeHtml(name)}"></option>`).join('')}</datalist>
+      <button class="btn-link" type="button" data-action="budget-add">${icon('plus')} Tambah kategori</button>
+      ${budgetUnplannedMarkup(true)}
+      <label class="notify-check budget-target-check"><input type="checkbox" data-budget-field="target"${draft.setTarget ? ' checked' : ''}> <span>Jadikan total rencana sebagai target pengeluaran bulan ini${target > 0 ? ` (sekarang ${money(target)})` : ''}</span></label>
+      <p class="error-text" data-form-error hidden></p>
+      <div class="budget-save"><button class="btn" type="submit">${icon('check')} Simpan rencana</button><span class="form-note" data-budget-dirty${draft.dirty ? '' : ' hidden'}>Ada perubahan yang belum disimpan.</span></div>
+    </form></article>`;
+  }
+
+  function budgetReadonlyMarkup() {
+    const draft = state.budgetDraft;
+    if (!draft.items.length) return `<article class="card budget-card">${emptyState('Rencana bulan ini belum dibuat', 'Admin rumah dapat mengisi estimasi pengeluaran per kategori.', 'target')}</article>`;
+    return `<article class="card budget-card"><div class="budget-list-head"><h2 class="card-title">Estimasi per kategori</h2><p class="card-subtitle">Rencana diatur oleh admin rumah.</p></div><div class="budget-rows">${draft.items.map((item) => `<div class="budget-row readonly"><strong>${escapeHtml(item.category)}</strong><span>${money(item.amount)}</span><span class="text-muted">${percentText(budgetItemBp(item, draft.income))}%</span><div class="budget-usage">${budgetUsageMarkup(item)}</div></div>`).join('')}</div>${budgetUnplannedMarkup(false)}</article>`;
+  }
+
+  function budgetAdviceApplied(advice) {
+    const amounts = new Map(state.budgetDraft.items.map((item) => [budgetKey(item.category), budgetItemAmount(item, state.budgetDraft.income)]));
+    return advice.items.every((item) => amounts.get(budgetKey(item.category)) === item.amount);
+  }
+
+  function budgetAdviceMarkup() {
+    const view = state.budget;
+    const advice = view.advice;
+    const canEdit = view.can_edit;
+    let action = '';
+    if (canEdit && !view.gemini_ready) action = `<p class="form-note">Tambahkan API key Gemini dulu untuk mendapat saran pembagian anggaran.</p><button class="btn btn-soft" type="button" data-page="settings">${icon('settings')} Buka Pengaturan</button>`;
+    else if (canEdit) action = `<button class="btn${advice ? ' btn-secondary' : ''}" type="button" data-action="budget-advice">${icon('spark')} ${advice ? 'Minta saran baru' : 'Minta saran Gemini'}</button><p class="form-note">Rencana disimpan dulu. Yang dikirim ke Google: bulan, tanggal hari ini, estimasi pemasukan, serta nama dan total tiap kategori. Judul transaksi, catatan, dan nama anggota tidak dikirim.</p>`;
+    let result = canEdit ? '' : (advice ? '' : '<p class="form-note">Belum ada saran untuk bulan ini.</p>');
+    if (advice) {
+      const applied = budgetAdviceApplied(advice);
+      const left = advice.income - advice.total;
+      const rows = advice.items.map((item) => {
+        const before = item.planned === null ? 'baru' : money(item.planned);
+        const change = item.planned === item.amount ? `<b>${money(item.amount)}</b> <span class="text-muted">tetap</span>` : `<span class="text-muted">${before} →</span> <b>${money(item.amount)}</b>`;
+        return `<li><div><strong>${escapeHtml(item.category)}</strong><span>${change}</span></div><p>${escapeHtml(item.reason)}</p></li>`;
+      }).join('');
+      result = `<div class="budget-advice">
+        ${advice.stale && !applied ? '<div class="budget-alert">Saran ini dibuat sebelum rencana terakhir diubah.</div>' : ''}
+        <p class="budget-advice-summary">${escapeHtml(advice.summary)}</p>
+        ${advice.fits_income ? '' : `<div class="budget-alert danger">${icon('info')}<span>Usulan ini masih melebihi pemasukan ${money(-left)}, jadi perlu dikurangi lagi sebelum dipakai.</span></div>`}
+        <ul>${rows}</ul>
+        <div class="budget-advice-total"><span>Total usulan</span><strong>${money(advice.total)}</strong></div>
+        ${left >= 0 ? `<div class="budget-advice-total"><span>Sisa untuk cadangan</span><strong>${money(left)}</strong></div>` : ''}
+        ${advice.tips.length ? `<h3>Yang bisa dilakukan</h3><ol class="steps-list">${advice.tips.map((tip) => `<li><span>${escapeHtml(tip)}</span></li>`).join('')}</ol>` : ''}
+        ${canEdit ? (applied ? '<p class="form-note">Rencana sudah sama dengan saran ini.</p>' : `<button class="btn btn-soft" type="button" data-action="budget-apply">${icon('check')} Terapkan ke rencana</button>`) : ''}
+        <p class="form-note">Dibuat ${escapeHtml(dateTimeLabel(advice.created_at))}. Saran AI bisa keliru; cek lagi terhadap tagihan dan kebutuhan rumahmu.</p>
+      </div>`;
+    }
+    return `<aside class="card budget-card"><div class="target-head"><div><h2 class="card-title">Saran Gemini</h2><p class="card-subtitle">Usulan pembagian agar cukup tanpa berutang</p></div><span class="target-glyph">${icon('spark')}</span></div>${result}<div class="budget-advice-action">${action}</div></aside>`;
+  }
+
+  function budgetMarkup() {
+    if (!state.budget || !state.budgetDraft) return loadingMarkup();
+    const month = state.budget.month;
+    return `<div class="page-heading"><div><span class="eyebrow"><i class="eyebrow-dot"></i> rencana bulanan</span><h1>Anggaran</h1><p>Bagi pemasukan ke tiap kategori sebelum uangnya terpakai.</p></div></div>
+      <div class="finance-filter" style="margin:-5px 0 16px"><button class="period-step-btn" type="button" data-budget-month-step="-1" aria-label="Bulan sebelumnya">‹</button><label class="sr-only" for="budget-month">Pilih bulan anggaran</label><input class="month-input" type="month" id="budget-month" data-budget-month value="${escapeHtml(month)}"><button class="period-step-btn" type="button" data-budget-month-step="1" aria-label="Bulan berikutnya">›</button></div>
+      <div data-budget-summary>${budgetSummaryMarkup()}</div>
+      <div class="grid finance-layout">${state.budget.can_edit ? budgetEditorMarkup() : budgetReadonlyMarkup()}${budgetAdviceMarkup()}</div>`;
+  }
+
+  function changeBudgetMonth(month) {
+    if (state.budgetDraft?.dirty && !window.confirm('Perubahan rencana belum disimpan. Pindah bulan dan buang perubahan?')) {
+      renderPageContent();
+      return;
+    }
+    state.budgetMonth = month || currentMonth();
+    state.budget = null;
+    state.budgetDraft = null;
+    refreshPage(true);
+  }
+
+  function markBudgetDirty() {
+    state.budgetDraft.dirty = true;
+    const note = document.querySelector('[data-budget-dirty]');
+    if (note) note.hidden = false;
+  }
+
+  // Memperbarui hitungan tanpa merender ulang form, supaya kursor tidak lompat saat mengetik.
+  function syncBudgetNumbers(source = null) {
+    const draft = state.budgetDraft;
+    const summary = document.querySelector('[data-budget-summary]');
+    if (summary) summary.innerHTML = budgetSummaryMarkup();
+    document.querySelectorAll('[data-budget-field][data-index]').forEach((input) => {
+      const item = draft.items[Number(input.dataset.index)];
+      if (!item || input === source) return;
+      if (input.dataset.budgetField === 'amount' && Number.isFinite(budgetItemAmount(item, draft.income))) input.value = rupiahInput(budgetItemAmount(item, draft.income));
+      if (input.dataset.budgetField === 'percent' && Number.isFinite(budgetItemBp(item, draft.income))) {
+        const bp = budgetItemBp(item, draft.income);
+        input.value = bp ? percentText(bp).replace(/\./g, '') : '';
+      }
+    });
+    document.querySelectorAll('[data-budget-usage]').forEach((node) => {
+      const item = draft.items[Number(node.dataset.budgetUsage)];
+      if (item) node.innerHTML = budgetUsageMarkup(item);
+    });
+  }
+
+  function applyBudgetInput(input) {
+    const draft = state.budgetDraft;
+    if (!draft) return;
+    const field = input.dataset.budgetField;
+    const item = draft.items[Number(input.dataset.index)];
+    if (field === 'target') draft.setTarget = input.checked;
+    else if (field === 'income') draft.income = parseRupiah(input.value);
+    else if (!item) return;
+    else if (field === 'category') item.category = input.value;
+    else if (field === 'amount') { item.basis = 'amount'; item.amount = parseRupiah(input.value); }
+    else if (field === 'percent') { item.basis = 'percent'; item.percent_bp = parsePercentBp(input.value); }
+    markBudgetDirty();
+    syncBudgetNumbers(input);
+  }
+
+  function addBudgetItem(category = '', amount = 0) {
+    if (state.budgetDraft.items.length >= BUDGET_MAX_ITEMS) { showToast(`Maksimal ${BUDGET_MAX_ITEMS} kategori per bulan.`, 'error'); return; }
+    state.budgetDraft.items.push({ category, basis: 'amount', percent_bp: 0, amount });
+    state.budgetDraft.dirty = true;
+    renderPageContent();
+    const field = category ? 'amount' : 'category';
+    document.querySelector(`[data-budget-field="${field}"][data-index="${state.budgetDraft.items.length - 1}"]`)?.focus();
+  }
+
+  function fillBudget(source) {
+    const view = state.budget;
+    const draft = state.budgetDraft;
+    if (source === 'previous') {
+      draft.items = copyBudgetItems(view.previous?.items);
+      if (!draft.income) draft.income = Number(view.previous?.income || 0);
+    } else if (source === 'history') {
+      draft.items = (view.history?.categories || []).slice(0, BUDGET_MAX_ITEMS).map((row) => ({ category: row.category, basis: 'amount', percent_bp: 0, amount: Number(row.average) }));
+      if (!draft.income) draft.income = Number(view.history?.income || 0);
+    } else {
+      draft.items = (view.categories || []).slice(0, BUDGET_MAX_ITEMS).map((category) => ({ category, basis: 'amount', percent_bp: 0, amount: 0 }));
+    }
+    draft.dirty = true;
+    renderPageContent();
+  }
+
+  function budgetPayload() {
+    const draft = state.budgetDraft;
+    if (!Number.isSafeInteger(draft.income)) throw new Error('Estimasi pemasukan harus berupa angka rupiah, misalnya 8.000.000.');
+    if (draft.income < 1) throw new Error('Isi estimasi pemasukan bulan ini lebih dulu.');
+    const items = [];
+    draft.items.forEach((item, index) => {
+      const category = item.category.trim();
+      const value = item.basis === 'percent' ? item.percent_bp : item.amount;
+      if (!Number.isSafeInteger(value)) throw new Error(`Baris ${index + 1}: ${item.basis === 'percent' ? 'persentase' : 'nominal'} harus berupa angka.`);
+      if (!category && value === 0) return; // baris kosong yang belum dipakai
+      if (!category) throw new Error(`Baris ${index + 1}: isi nama kategorinya.`);
+      items.push(item.basis === 'percent' ? { category, basis: 'percent', percent_bp: value } : { category, basis: 'amount', amount: value });
+    });
+    return { month: draft.month, income: draft.income, items, set_target: draft.setTarget };
+  }
+
+  async function saveBudget() {
+    const draft = state.budgetDraft;
+    const payload = budgetPayload();
+    const result = await api('budget/save', payload);
+    // Bila angka diubah lagi selagi menyimpan, perubahan itu tetap dianggap belum tersimpan.
+    let current = '';
+    try { current = JSON.stringify(budgetPayload()); } catch { /* masih diketik */ }
+    if (state.budgetDraft === draft) draft.dirty = current !== JSON.stringify(payload);
+    state.dashboard = null;
+    state.finance = null;
+    return result;
+  }
+
+  async function requestBudgetAdvice(button) {
+    await withBusyButton(button, async () => {
+      const month = state.budgetDraft.month;
+      if (state.budgetDraft.dirty || !state.budget.plan) await saveBudget();
+      try {
+        const result = await api('budget/advice', { month });
+        showToast(result.message);
+      } finally {
+        if (state.page === 'budget' && state.budgetMonth === month) await refreshPage();
+      }
+    }, 'Gemini sedang menghitung…');
+  }
+
+  function applyBudgetAdvice() {
+    const draft = state.budgetDraft;
+    (state.budget?.advice?.items || []).forEach((suggestion) => {
+      const item = draft.items.find((row) => budgetKey(row.category) === budgetKey(suggestion.category));
+      if (item) Object.assign(item, { basis: 'amount', percent_bp: 0, amount: suggestion.amount });
+      else draft.items.push({ category: suggestion.category, basis: 'amount', percent_bp: 0, amount: suggestion.amount });
+    });
+    draft.dirty = true;
+    renderPageContent();
+    showToast('Saran dimasukkan ke rencana. Periksa angkanya, lalu simpan.');
+  }
+
+  function geminiSettingsMarkup() {
+    if (state.user?.role !== 'admin') return '';
+    const g = state.settings?.gemini || {};
+    return `<section class="card settings-card"><div class="card-head"><div><h2 class="card-title">Saran AI Gemini</h2><p class="settings-description">Dipakai di halaman Anggaran untuk mengusulkan pembagian pengeluaran.</p></div><span class="target-glyph">${icon('spark')}</span></div>
+      <div class="connection-banner${g.configured ? '' : ' disconnected'}"><i class="connection-led"></i><span>${g.configured ? `API key tersimpan · ${escapeHtml(g.key_hint)}` : 'API key belum diisi · Anggaran tetap bisa dipakai tanpa AI'}</span></div>
+      <form data-form="gemini-save" class="form-grid">
+        <div class="field full-span"><label for="gemini-key">API key Gemini</label><input class="input" id="gemini-key" name="api_key" type="password" maxlength="300" autocomplete="off" placeholder="${g.configured ? 'Kosongkan untuk memakai key tersimpan' : 'Tempel dari Google AI Studio'}"${g.configured ? '' : ' required'}></div>
+        <div class="field full-span"><label for="gemini-model">Model</label><input class="input" id="gemini-model" name="model" maxlength="80" autocapitalize="none" spellcheck="false" value="${escapeHtml(g.model || '')}" placeholder="${escapeHtml(g.default_model || '')}"><p class="form-note">Kosongkan untuk memakai ${escapeHtml(g.default_model || 'model bawaan')}. Ganti hanya bila Google menghentikan model ini.</p></div>
+        <div class="full-span"><p class="error-text" data-form-error hidden></p><div class="settings-actions"><button class="btn" type="submit">${icon('check')} Simpan</button>${g.configured ? '<button class="btn btn-danger" type="button" data-action="gemini-delete">Hapus API key</button>' : ''}</div></div>
+      </form>
+      <ol class="steps-list"><li><span>Buka <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a> dan buat API key.</span></li><li><span>Tempel key di atas, lalu simpan. Key baru bisa butuh sekitar satu menit sampai aktif.</span></li><li><span>Buka <strong>Anggaran</strong>, isi estimasi, lalu pilih <strong>Minta saran Gemini</strong>.</span></li></ol>
+      <div class="security-tip"><strong>Privasi:</strong> yang dikirim ke Google hanya bulan, tanggal hari ini, estimasi pemasukan, serta nama dan total tiap kategori. Pada paket gratis, Google dapat memakai data itu untuk mengembangkan produknya; paket berbayar tidak. Key disimpan di server dan tidak dikirim kembali ke browser.</div>
+    </section>`;
   }
 
   function reportRangeLabel(range) {
@@ -2187,6 +2549,7 @@
         <section class="card settings-card"><div class="card-head"><div><h2 class="card-title">Keamanan akun</h2><p class="settings-description">Sedang masuk sebagai <strong>${escapeHtml(state.user?.name)}</strong> (@${escapeHtml(state.user?.username)}).</p></div><span class="target-glyph">${icon('lock')}</span></div><form data-form="password-change" class="form-grid"><div class="field full-span"><label for="current-password">Kata sandi saat ini</label><input class="input" id="current-password" name="current_password" type="password" autocomplete="current-password" required></div><div class="field full-span"><label for="new-password">Kata sandi baru</label><input class="input" id="new-password" name="new_password" type="password" minlength="12" autocomplete="new-password" placeholder="Minimal 12 karakter (maksimal 72 byte)" required></div><div class="field full-span"><label for="confirm-password">Ulangi kata sandi baru</label><input class="input" id="confirm-password" name="confirm_password" type="password" minlength="12" autocomplete="new-password" required></div><div class="full-span"><p class="error-text" data-form-error hidden></p><button class="btn btn-soft" type="submit">${icon('shield')} Ganti kata sandi</button></div></form><div class="security-tip"><strong>Saran:</strong> gunakan kata sandi unik dan jangan membagikan akun admin. Kata sandi disimpan dalam bentuk hash.</div></section>
         ${twoFactorPanel}
         ${googleCalendarSettingsMarkup()}
+        ${geminiSettingsMarkup()}
         ${whatsappPanel}
         ${notifyPanel}
         ${botPanel}
@@ -2305,7 +2668,7 @@
       showToast('Menu anggota hanya tersedia untuk admin.', 'error');
       return;
     }
-    if (!['dashboard', 'finance', 'report', 'reminders', 'members', 'settings'].includes(page)) return;
+    if (!['dashboard', 'finance', 'budget', 'report', 'reminders', 'members', 'settings'].includes(page)) return;
     state.page = page;
     render();
   }
@@ -2365,6 +2728,9 @@
     state.dashboard = null;
     state.dashboardMonth = currentMonth();
     state.finance = null;
+    state.budget = null;
+    state.budgetMonth = currentMonth();
+    state.budgetDraft = null;
     state.report = null;
     state.reportKey = '';
     state.reminders = null;
@@ -2410,6 +2776,25 @@
       state.report = null;
       state.reportKey = '';
       refreshPage(true);
+    }
+    else if (action === 'budget-add') addBudgetItem();
+    else if (action === 'budget-add-unplanned') addBudgetItem(actionButton.dataset.category, budgetActual(actionButton.dataset.category));
+    else if (action === 'budget-remove') {
+      state.budgetDraft.items.splice(Number(actionButton.dataset.index), 1);
+      state.budgetDraft.dirty = true;
+      renderPageContent();
+      document.querySelector('[data-action="budget-add"]')?.focus();
+    }
+    else if (action === 'budget-fill') fillBudget(actionButton.dataset.source);
+    else if (action === 'budget-advice') await requestBudgetAdvice(actionButton);
+    else if (action === 'budget-apply') applyBudgetAdvice();
+    else if (action === 'gemini-delete') {
+      if (window.confirm('Hapus API key Gemini dari aplikasi? Untuk mencabutnya sepenuhnya, hapus juga di Google AI Studio.')) await withBusyButton(actionButton, async () => {
+        const result = await api('gemini/delete', {});
+        showToast(result.message);
+        state.settings = null;
+        await refreshPage(true);
+      });
     }
     else if (action === 'close-modal') closeModal();
     else if (action === 'clear-receipt') clearReceipt(actionButton);
@@ -2585,6 +2970,7 @@
       updateImportPasteMeta();
       return;
     }
+    if (event.target.matches('[data-budget-field]')) { applyBudgetInput(event.target); return; }
     if (event.target.matches('[data-preview-field]')) applyPreviewEdit(event.target);
   });
 
@@ -2595,6 +2981,12 @@
   });
 
   document.addEventListener('change', async (event) => {
+    if (event.target.matches('[data-budget-field]')) {
+      // Input yang tidak valid dibiarkan apa adanya supaya bisa diperbaiki pengguna.
+      if (event.target.dataset.budgetField === 'income' && Number.isFinite(state.budgetDraft?.income)) event.target.value = rupiahInput(state.budgetDraft.income);
+      if (state.budgetDraft) syncBudgetNumbers();
+      return;
+    }
     if (event.target.matches('[data-preview-field]')) {
       applyPreviewEdit(event.target);
       return;
@@ -2701,6 +3093,15 @@
         showToast(result.message);
         state.dashboard = null;
         state.finance = null;
+        await refreshPage(true);
+      } else if (kind === 'budget') {
+        const result = await saveBudget();
+        showToast(result.message, result.over_income ? 'error' : 'success');
+        await refreshPage();
+      } else if (kind === 'gemini-save') {
+        const result = await api('gemini/save', { api_key: data.api_key || '', model: data.model || '' });
+        showToast(result.message);
+        state.settings = null;
         await refreshPage(true);
       } else if (kind === 'user-create') {
         const result = await api('users/create', data);
