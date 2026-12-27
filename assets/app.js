@@ -1792,7 +1792,10 @@
   function financeMarkup() {
     const data = state.finance || { month: state.financeMonth, transactions: [], summary: { income: 0, expense: 0 }, target: 0 };
     const month = data.month || state.financeMonth;
-    const records = (data.transactions || []).filter((item) => state.transactionFilter === 'all' || item.kind === state.transactionFilter);
+    // Urutkan dari tanggal terbesar (akhir bulan) ke tanggal terkecil (awal bulan); id terbesar di atas bila tanggal sama.
+    const records = (data.transactions || [])
+      .filter((item) => state.transactionFilter === 'all' || item.kind === state.transactionFilter)
+      .sort((a, b) => String(b.transaction_date || '').slice(0, 10).localeCompare(String(a.transaction_date || '').slice(0, 10)) || Number(b.id || 0) - Number(a.id || 0));
     const rows = records.map((item) => {
       const income = item.kind === 'income';
       const canManage = canManageEntity('transaction', item);
