@@ -35,7 +35,9 @@ CREATE TABLE IF NOT EXISTS transactions (
     transaction_date DATE NOT NULL,
     note TEXT NULL,
     user_id INTEGER NOT NULL,
-    created_at DATETIME NOT NULL
+    created_at DATETIME NOT NULL,
+    account VARCHAR(10) NOT NULL DEFAULT 'bank',  -- 'bank' = Mutasi Bank, 'cash' = Mutasi Cash
+    transfer_id VARCHAR(40) NULL                   -- terisi pada pasangan tarik/setor tunai
 );
 
 CREATE TABLE IF NOT EXISTS monthly_targets (
@@ -114,6 +116,7 @@ CREATE TABLE IF NOT EXISTS wa_contacts (
 CREATE INDEX IF NOT EXISTS attachment_lookup ON attachments (entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS transaction_date_lookup ON transactions (transaction_date);
 CREATE INDEX IF NOT EXISTS transaction_user_lookup ON transactions (user_id);
+CREATE INDEX IF NOT EXISTS transaction_account_lookup ON transactions (account, transaction_date);
 CREATE INDEX IF NOT EXISTS reminder_due_lookup ON reminders (status, reminder_at);
 
 -- Master kategori; data lama di-backfill oleh aplikasi pada startup berikutnya.

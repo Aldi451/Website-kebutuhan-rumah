@@ -41,8 +41,11 @@ CREATE TABLE IF NOT EXISTS transactions (
     note TEXT NULL,
     user_id INT UNSIGNED NOT NULL,
     created_at DATETIME NOT NULL,
+    account VARCHAR(10) NOT NULL DEFAULT 'bank',  -- 'bank' = Mutasi Bank, 'cash' = Mutasi Cash
+    transfer_id VARCHAR(40) NULL,                  -- terisi pada pasangan tarik/setor tunai
     KEY transaction_date_lookup (transaction_date),
-    KEY transaction_user_lookup (user_id)
+    KEY transaction_user_lookup (user_id),
+    KEY transaction_account_lookup (account, transaction_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Target pengeluaran per bulan ---------------------------------------

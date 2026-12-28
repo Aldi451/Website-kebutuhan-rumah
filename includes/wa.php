@@ -119,8 +119,11 @@ function app_wa_parse_period(string $text, ?DateTimeImmutable $now = null): ?arr
  */
 function app_wa_totals(PDO $pdo, string $start, string $end, ?string $category = null): array
 {
+    // Transfer internal tarik/setor tunai tidak dihitung sebagai
+    // pemasukan/pengeluaran pada rekap bot.
     $sql = 'SELECT kind, COUNT(*) AS total_rows, COALESCE(SUM(amount), 0) AS total_amount
-        FROM transactions WHERE transaction_date >= :start AND transaction_date < :end';
+        FROM transactions WHERE transaction_date >= :start AND transaction_date < :end
+        AND (transfer_id IS NULL OR transfer_id = \'\')';
     $params = [':start' => $start, ':end' => $end];
     if ($category !== null && $category !== '') {
         $sql .= ' AND LOWER(category) = LOWER(:category)';
@@ -146,7 +149,7 @@ function app_wa_top_categories(PDO $pdo, string $start, string $end, int $limit 
 {
     $query = $pdo->prepare("SELECT category, COALESCE(SUM(amount), 0) AS total
         FROM transactions
-        WHERE kind = 'expense' AND transaction_date >= :start AND transaction_date < :end
+        WHERE kind = 'expense' AND (transfer_id IS NULL OR transfer_id = '') AND transaction_date >= :start AND transaction_date < :end
         GROUP BY category ORDER BY total DESC LIMIT " . max(1, min(10, $limit)));
     $query->execute([':start' => $start, ':end' => $end]);
     $rows = [];
@@ -410,7 +413,7 @@ function app_wa_target_line(PDO $pdo, string $monthKey, int $expense, bool $curr
     $target = app_wa_target($pdo, $monthKey);
     if ($target <= 0) {
         return '🎯 Target pengeluaran: belum diatur untuk ' . ($currentMonth ? 'bulan ini' : 'bulan tersebut') . ".\n"
-            . 'Admin bisa mengaturnya di menu Keuangan → target bulanan.';
+            . 'Admin bisa mengaturnya di menu Mutasi Bank → target bulanan.';
     }
     $percent = (int) round($expense / $target * 100);
     if ($expense > $target) {
@@ -513,7 +516,7 @@ function app_wa_target_text(PDO $pdo, ?string $monthKey, bool $full): string
     $lines = ['🎯 Target ' . $period['label'], ''];
     if ($target <= 0) {
         $lines[] = 'Target pengeluaran ' . $period['label'] . ' belum diatur.';
-        $lines[] = 'Admin bisa mengaturnya di menu Keuangan → target bulanan.';
+        $lines[] = 'Admin bisa mengaturnya di menu Mutasi Bank → target bulanan.';
         $lines[] = 'Pengeluaran tercatat sejauh ini: ' . app_wa_rupiah($totals['expense']) . '.';
         return implode("\n", $lines);
     }
@@ -538,12 +541,16 @@ function app_wa_target_text(PDO $pdo, ?string $monthKey, bool $full): string
 function app_wa_balance_text(PDO $pdo): string
 {
     $totals = app_wa_totals($pdo, '1970-01-01', '2999-12-31');
+    $bankBalance = function_exists('app_wallet_balance') ? app_wallet_balance($pdo, 'bank') : $totals['income'] - $totals['expense'];
+    $cashBalance = function_exists('app_wallet_balance') ? app_wallet_balance($pdo, 'cash') : 0;
     $lines = [
         '💰 Saldo keseluruhan',
         '',
         'Uang masuk: ' . app_wa_rupiah($totals['income']),
         'Uang keluar: ' . app_wa_rupiah($totals['expense']),
         'Saldo: ' . app_wa_rupiah($totals['income'] - $totals['expense']),
+        'Saldo Bank: ' . app_wa_rupiah($bankBalance),
+        'Saldo Cash: ' . app_wa_rupiah($cashBalance),
         '',
         'Jumlah catatan: ' . $totals['count'],
     ];
@@ -553,8 +560,8 @@ function app_wa_balance_text(PDO $pdo): string
 function app_wa_recent_text(PDO $pdo, bool $full, int $limit = 5): string
 {
     $limit = max(1, min(10, $limit));
-    $sql = "SELECT kind, title, category, amount, transaction_date FROM transactions"
-        . ($full ? '' : " WHERE kind = 'expense'")
+    $sql = "SELECT kind, title, category, amount, transaction_date, account, transfer_id FROM transactions"
+        . ($full ? '' : " WHERE kind = 'expense' AND (transfer_id IS NULL OR transfer_id = '')")
         . ' ORDER BY transaction_date DESC, id DESC LIMIT :limit';
     $query = $pdo->prepare($sql);
     $query->bindValue(':limit', $limit, PDO::PARAM_INT);
@@ -569,7 +576,8 @@ function app_wa_recent_text(PDO $pdo, bool $full, int $limit = 5): string
         $date = DateTimeImmutable::createFromFormat('!Y-m-d', (string) $row['transaction_date']);
         $dateLabel = $date ? $date->format('d/m/Y') : (string) $row['transaction_date'];
         $kindLabel = (string) $row['kind'] === 'income' ? 'masuk' : 'keluar';
-        $lines[] = $index . '. ' . $dateLabel . ' · ' . $row['title'] . ' (' . $row['category'] . ')'
+        $accountLabel = (string) ($row['account'] ?? 'bank') === 'cash' ? 'Cash' : 'Bank';
+        $lines[] = $index . '. ' . $dateLabel . ' · ' . $row['title'] . ' (' . $row['category'] . ' · ' . $accountLabel . ')'
             . ' — ' . $kindLabel . ' ' . app_wa_rupiah((int) $row['amount']);
         $index++;
     }
@@ -581,7 +589,7 @@ function app_wa_top_expense_text(PDO $pdo, array $period, ?string $category, int
     $limit = max(1, min(10, $limit));
     $params = [':start' => $period['start'], ':end' => $period['end'], ':limit' => $limit];
     $sql = "SELECT title, category, amount, transaction_date FROM transactions
-        WHERE kind = 'expense' AND transaction_date >= :start AND transaction_date < :end";
+        WHERE kind = 'expense' AND (transfer_id IS NULL OR transfer_id = '') AND transaction_date >= :start AND transaction_date < :end";
     if ($category !== null && $category !== '') {
         $sql .= ' AND LOWER(category) = LOWER(:category)';
         $params[':category'] = $category;

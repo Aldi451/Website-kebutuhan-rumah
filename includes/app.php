@@ -163,7 +163,9 @@ function app_schema_statements(bool $mysql): array
         transaction_date DATE NOT NULL,
         note TEXT NULL,
         user_id {$int},
-        created_at DATETIME NOT NULL" . ($mysql ? ",\n        KEY transaction_date_lookup (transaction_date),\n        KEY transaction_user_lookup (user_id)" : '') . "
+        created_at DATETIME NOT NULL,
+        account VARCHAR(10) NOT NULL DEFAULT 'bank',
+        transfer_id VARCHAR(40) NULL" . ($mysql ? ",\n        KEY transaction_date_lookup (transaction_date),\n        KEY transaction_user_lookup (user_id),\n        KEY transaction_account_lookup (account, transaction_date)" : '') . "
     ){$engine}";
 
     $statements[] = "CREATE TABLE IF NOT EXISTS monthly_targets (
@@ -250,6 +252,7 @@ function app_schema_statements(bool $mysql): array
         $statements[] = 'CREATE INDEX IF NOT EXISTS attachment_lookup ON attachments (entity_type, entity_id)';
         $statements[] = 'CREATE INDEX IF NOT EXISTS transaction_date_lookup ON transactions (transaction_date)';
         $statements[] = 'CREATE INDEX IF NOT EXISTS transaction_user_lookup ON transactions (user_id)';
+        $statements[] = 'CREATE INDEX IF NOT EXISTS transaction_account_lookup ON transactions (account, transaction_date)';
         $statements[] = 'CREATE INDEX IF NOT EXISTS reminder_due_lookup ON reminders (status, reminder_at)';
     }
 
@@ -298,9 +301,13 @@ function app_create_schema(PDO $pdo, bool $mysql): void
     app_ensure_column($pdo, $mysql, 'users', 'totp_secret', 'TEXT NULL');
     app_ensure_column($pdo, $mysql, 'users', 'totp_backup_hashes', 'TEXT NULL');
     app_ensure_column($pdo, $mysql, 'users', 'totp_enabled_at', 'DATETIME NULL');
+    // Mutasi Bank/Cash: transaksi lama dianggap mutasi bank secara default.
+    app_ensure_column($pdo, $mysql, 'transactions', 'account', "VARCHAR(10) NOT NULL DEFAULT 'bank'");
+    app_ensure_column($pdo, $mysql, 'transactions', 'transfer_id', 'VARCHAR(40) NULL');
 
     app_bootstrap_admin($pdo);
     app_migrate_categories($pdo);
+    app_migrate_wallet_transfers($pdo);
     app_migrate_encrypted_settings($pdo);
 }
 
@@ -1403,6 +1410,234 @@ function app_category_name(PDO $pdo, string $type, string $name): string
     return (string) $q->fetchColumn();
 }
 
+/* ------------------------------------------------------------------ *
+ * Mutasi Bank & Mutasi Cash
+ *
+ * Setiap transaksi milik satu akun: 'bank' (Mutasi Bank) atau 'cash'
+ * (Mutasi Cash). Transaksi lama tanpa akun dianggap bank lewat default
+ * kolom, jadi saldo lama yang tercatat tetap menjadi saldo bank.
+ *
+ * Tarik tunai adalah pemindahan internal, bukan pemasukan/pengeluaran:
+ * - bank, expense, kategori tarik tunai  -> pasangan cash, income
+ * - cash, expense, kategori setor tunai  -> pasangan bank, income
+ * Kedua baris pasangan berbagi transfer_id yang sama. Baris bertanda
+ * transfer_id dikecualikan dari total uang masuk/keluar (dashboard,
+ * laporan, anggaran, target, bot WA), tetapi tetap dihitung pada saldo
+ * masing-masing akun, sehingga saldo bank turun dan saldo cash naik
+ * sebesar nominal yang sama.
+ *
+ * Fitur ini hanya berlaku sejak bulan awalnya aktif di instalasi
+ * (app_wallet_start_month): transaksi sebelum bulan itu tidak dibuatkan
+ * pasangan dan tidak masuk ke Mutasi Cash.
+ * ------------------------------------------------------------------ */
+
+/** Kunci huruf kecil dengan spasi tunggal, untuk mengenali kategori transfer. */
+function app_wallet_category_key(string $name): string
+{
+    $name = trim(preg_replace('/\\s+/u', ' ', $name) ?? $name);
+    return function_exists('mb_strtolower') ? mb_strtolower($name, 'UTF-8') : strtolower($name);
+}
+
+/**
+ * Peran sebuah baris dalam pasangan transfer, atau null bila baris itu
+ * bukan sisi tarik/setor tunai. 'source' adalah baris yang dibuat pengguna
+ * dan memicu pasangan otomatis; 'mirror' adalah sisi pasangannya.
+ *
+ * @return array{side:string, category:string, other_account:string, other_kind:string, other_category:string}|null
+ */
+function app_wallet_role(string $account, string $kind, string $category): ?array
+{
+    $key = app_wallet_category_key($category);
+    $tarik = in_array($key, ['tarik tunai', 'penarikan tunai', 'tarikan tunai', 'ambil tunai'], true);
+    $setor = in_array($key, ['setor tunai', 'setoran tunai', 'menyetor tunai'], true);
+    if ($tarik && $account === 'bank' && $kind === 'expense') {
+        return ['side' => 'source', 'category' => 'Tarik tunai', 'other_account' => 'cash', 'other_kind' => 'income', 'other_category' => 'Tarik tunai'];
+    }
+    if ($tarik && $account === 'cash' && $kind === 'income') {
+        return ['side' => 'mirror', 'category' => 'Tarik tunai', 'other_account' => 'bank', 'other_kind' => 'expense', 'other_category' => 'Tarik tunai'];
+    }
+    if ($setor && $account === 'cash' && $kind === 'expense') {
+        return ['side' => 'source', 'category' => 'Setor tunai', 'other_account' => 'bank', 'other_kind' => 'income', 'other_category' => 'Setor tunai'];
+    }
+    if ($setor && $account === 'bank' && $kind === 'income') {
+        return ['side' => 'mirror', 'category' => 'Setor tunai', 'other_account' => 'cash', 'other_kind' => 'expense', 'other_category' => 'Setor tunai'];
+    }
+    return null;
+}
+
+/** Label akun untuk tampilan dan pesan. Nilai tak dikenal dianggap bank. */
+function app_wallet_account_label(string $account): string
+{
+    return $account === 'cash' ? 'Cash' : 'Bank';
+}
+
+/**
+ * Normalisasi input akun dari pengguna. Mengembalikan null bila nilainya
+ * diisi tetapi tidak dikenal, supaya pemanggil bisa menolaknya (422).
+ */
+function app_wallet_normalize_account(mixed $value, string $fallback = 'bank'): ?string
+{
+    if ($value === null || $value === '') {
+        return $fallback;
+    }
+    $key = app_wallet_category_key(app_scalar_string($value));
+    if ($key === 'bank') {
+        return 'bank';
+    }
+    if (in_array($key, ['cash', 'tunai', 'uang tunai'], true)) {
+        return 'cash';
+    }
+    return null;
+}
+
+/**
+ * Saldo satu akun (semua baris termasuk pasangan transfer): pemasukan
+ * bertambah, pengeluaran berkurang. $beforeDate membatasi saldo sebelum
+ * tanggal itu (saldo awal periode); null berarti seluruh catatan.
+ */
+function app_wallet_balance(PDO $pdo, string $account, ?string $beforeDate = null): int
+{
+    $sql = "SELECT COALESCE(SUM(CASE WHEN kind = 'income' THEN amount ELSE -amount END), 0) FROM transactions WHERE COALESCE(NULLIF(account, ''), 'bank') = :account";
+    $params = [':account' => $account];
+    if ($beforeDate !== null) {
+        $sql .= ' AND transaction_date < :before';
+        $params[':before'] = $beforeDate;
+    }
+    $query = $pdo->prepare($sql);
+    $query->execute($params);
+    return (int) $query->fetchColumn();
+}
+
+/**
+ * Membuat baris pasangan dari sebuah baris sumber tarik/setor tunai.
+ * $source memakai kunci: title, amount, date, note, user_id.
+ * Pemanggil bertanggung jawab membungkusnya dalam transaksi database
+ * bersama sumbernya, dan mengisi transfer_id pada baris sumber.
+ */
+function app_wallet_insert_mirror(PDO $pdo, array $source, array $role, string $transferId, string $now): int
+{
+    $otherCategory = app_category_name($pdo, $role['other_kind'], $role['other_category']);
+    $note = trim((string) ($source['note'] ?? ''));
+    if ($note === '') {
+        $note = $role['other_account'] === 'cash'
+            ? 'Otomatis dari Mutasi Bank — tarik tunai ke cash.'
+            : 'Otomatis dari Mutasi Cash — setor tunai ke bank.';
+    }
+    $insert = $pdo->prepare('INSERT INTO transactions (kind, title, category, amount, transaction_date, note, user_id, created_at, account, transfer_id) VALUES (:kind, :title, :category, :amount, :date, :note, :user, :created, :account, :transfer_id)');
+    $insert->execute([
+        ':kind' => $role['other_kind'], ':title' => (string) $source['title'], ':category' => $otherCategory,
+        ':amount' => (int) $source['amount'], ':date' => (string) $source['date'],
+        ':note' => $note, ':user' => (int) $source['user_id'], ':created' => $now,
+        ':account' => $role['other_account'], ':transfer_id' => $transferId,
+    ]);
+    return (int) $pdo->lastInsertId();
+}
+
+/**
+ * Bulan awal fitur Mutasi Bank/Cash berlaku, tersimpan sebagai tanggal
+ * YYYY-MM-01 di app_settings. Fitur dimulai pada bulan saat pertama kali
+ * migrasi ini berjalan di instalasi tersebut; transaksi sebelum bulan
+ * itu diabaikan untuk cash (tidak dibuatkan pasangan tarik/setor tunai).
+ * Nilai ini tetap, tidak bergeser setiap bulan.
+ */
+function app_wallet_start_month(PDO $pdo): string
+{
+    $value = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'wallet_start_month'")->fetchColumn();
+    if (is_string($value) && preg_match('/^\d{4}-(0[1-9]|1[0-2])-01$/', $value) === 1) {
+        return $value;
+    }
+    return date('Y-m-01');
+}
+
+/** Menulis satu pengaturan aplikasi (upsert), untuk penanda migrasi wallet. */
+function app_wallet_set_setting(PDO $pdo, string $key): void
+{
+    $sql = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql'
+        ? "INSERT INTO app_settings (setting_key, setting_value, updated_at) VALUES (:key, :value, CURRENT_TIMESTAMP) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)"
+        : "INSERT OR REPLACE INTO app_settings (setting_key, setting_value, updated_at) VALUES (:key, :value, CURRENT_TIMESTAMP)";
+    $value = $key === 'wallet_start_month' ? date('Y-m-01') : '1';
+    $pdo->prepare($sql)->execute([':key' => $key, ':value' => $value]);
+}
+
+/**
+ * Migrasi wallet, dua tahap sekali jalan:
+ *
+ * v1 (backfill terbatas): kategori tarik tunai lama yang tercatat sebagai
+ * pengeluaran bank biasa diberi pasangan cash — HANYA untuk transaksi
+ * sejak bulan awal fitur berlaku. Transaksi bulan-bulan sebelumnya
+ * diabaikan dan tidak dimasukkan ke Mutasi Cash.
+ *
+ * v2 (pembatasan awal): pasangan tarik/setor tunai yang terlanjur dibuat
+ * untuk transaksi sebelum bulan awal dilepas kembali — baris mirror di
+ * akun lain dihapus, baris sumbernya menjadi transaksi biasa seperti
+ * semula. Pasangan sejak bulan awal fitur tidak disentuh.
+ */
+function app_migrate_wallet_transfers(PDO $pdo): void
+{
+    $flags = $pdo->query("SELECT setting_key FROM app_settings WHERE setting_key IN ('wallet_transfers_migrated_v1', 'wallet_start_migrated_v2')")->fetchAll(PDO::FETCH_COLUMN);
+    $v1Done = in_array('wallet_transfers_migrated_v1', $flags, true);
+    $v2Done = in_array('wallet_start_migrated_v2', $flags, true);
+    if ($v1Done && $v2Done) return;
+    $pdo->beginTransaction();
+    try {
+        $storedStart = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'wallet_start_month'")->fetchColumn();
+        if (!is_string($storedStart) || preg_match('/^\d{4}-(0[1-9]|1[0-2])-01$/', $storedStart) !== 1) {
+            app_wallet_set_setting($pdo, 'wallet_start_month');
+            $storedStart = date('Y-m-01');
+        }
+        $startMonth = $storedStart;
+
+        app_category_name($pdo, 'expense', 'Tarik tunai');
+        app_category_name($pdo, 'income', 'Tarik tunai');
+        app_category_name($pdo, 'expense', 'Setor tunai');
+        app_category_name($pdo, 'income', 'Setor tunai');
+
+        if (!$v1Done) {
+            $rowsQuery = $pdo->prepare("SELECT id, title, category, amount, transaction_date, note, user_id, created_at FROM transactions WHERE kind = 'expense' AND COALESCE(NULLIF(account, ''), 'bank') = 'bank' AND (transfer_id IS NULL OR transfer_id = '') AND transaction_date >= :start");
+            $rowsQuery->execute([':start' => $startMonth]);
+            $rows = $rowsQuery->fetchAll();
+            $stamp = $pdo->prepare('UPDATE transactions SET transfer_id = :transfer_id, category = :category WHERE id = :id');
+            foreach ($rows as $row) {
+                $role = app_wallet_role('bank', 'expense', (string) $row['category']);
+                if ($role === null) continue;
+                $transferId = bin2hex(random_bytes(16));
+                $stamp->execute([':transfer_id' => $transferId, ':category' => $role['category'], ':id' => (int) $row['id']]);
+                app_wallet_insert_mirror($pdo, [
+                    'title' => (string) $row['title'], 'amount' => (int) $row['amount'],
+                    'date' => (string) $row['transaction_date'], 'note' => (string) ($row['note'] ?? ''),
+                    'user_id' => (int) $row['user_id'],
+                ], $role, $transferId, (string) ($row['created_at'] ?: date('Y-m-d H:i:s')));
+            }
+            app_wallet_set_setting($pdo, 'wallet_transfers_migrated_v1');
+        }
+
+        if (!$v2Done) {
+            $pairedQuery = $pdo->prepare("SELECT id, kind, category, account FROM transactions WHERE transfer_id IS NOT NULL AND transfer_id <> '' AND transaction_date < :start");
+            $pairedQuery->execute([':start' => $startMonth]);
+            $dropReceipt = $pdo->prepare("DELETE FROM attachments WHERE entity_type = 'transaction' AND entity_id = :id");
+            $dropRow = $pdo->prepare('DELETE FROM transactions WHERE id = :id');
+            $unlinkRow = $pdo->prepare('UPDATE transactions SET transfer_id = NULL WHERE id = :id');
+            foreach ($pairedQuery->fetchAll() as $row) {
+                $rowAccount = app_wallet_normalize_account($row['account'] ?? null, 'bank') ?? 'bank';
+                $role = app_wallet_role($rowAccount, (string) $row['kind'], (string) $row['category']);
+                // Sisi mirror selalu baris pemasukan; sisanya sisi sumber.
+                $isMirror = $role !== null ? $role['side'] === 'mirror' : (string) $row['kind'] === 'income';
+                if ($isMirror) {
+                    $dropReceipt->execute([':id' => (int) $row['id']]);
+                    $dropRow->execute([':id' => (int) $row['id']]);
+                } else {
+                    $unlinkRow->execute([':id' => (int) $row['id']]);
+                }
+            }
+            app_wallet_set_setting($pdo, 'wallet_start_migrated_v2');
+        }
+        $pdo->commit();
+    } catch (Throwable $error) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        throw $error;
+    }
+}
+
 function app_migrate_categories(PDO $pdo): void
 {
     $check = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'categories_migrated_v1'")->fetchColumn();
@@ -1419,8 +1654,8 @@ function app_migrate_categories(PDO $pdo): void
             }
         }
         foreach ([
-            'income' => ['Gaji', 'Usaha', 'Bonus', 'Hadiah', 'Lainnya'],
-            'expense' => ['Belanja bulanan', 'Tagihan', 'Transportasi', 'Perawatan', 'Kesehatan', 'Kebutuhan rumah', 'Lainnya'],
+            'income' => ['Gaji', 'Usaha', 'Bonus', 'Hadiah', 'Tarik tunai', 'Setor tunai', 'Lainnya'],
+            'expense' => ['Belanja bulanan', 'Tagihan', 'Transportasi', 'Perawatan', 'Kesehatan', 'Kebutuhan rumah', 'Tarik tunai', 'Setor tunai', 'Lainnya'],
             'reminder' => ['Perawatan', 'Tagihan', 'Kesehatan', 'Belanja', 'Rumah', 'Lainnya'],
         ] as $type => $names) foreach ($names as $name) app_category_name($pdo, $type, $name);
         $sql = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql'

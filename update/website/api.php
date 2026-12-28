@@ -258,24 +258,65 @@ try {
         $periodStart = $anchorMonth->format('Y-m-01');
         $periodEnd = $anchorMonth->modify('+1 month')->format('Y-m-01');
 
-        $openingQuery = $pdo->prepare('SELECT kind, COALESCE(SUM(amount), 0) AS total FROM transactions WHERE transaction_date < :start GROUP BY kind');
-        $openingQuery->execute([':start' => $periodStart]);
-        $openingByKind = ['income' => 0, 'expense' => 0];
-        foreach ($openingQuery->fetchAll() as $row) {
-            $openingByKind[(string) $row['kind']] = (int) $row['total'];
-        }
-        $openingBalance = $openingByKind['income'] - $openingByKind['expense'];
+        // Transfer internal (tarik/setor tunai) punya transfer_id pada kedua
+        // sisinya: dikeluarkan dari total pemasukan/pengeluaran, tetapi tetap
+        // dihitung pada saldo akunnya masing-masing.
+        $nonTransferSql = "(transfer_id IS NULL OR transfer_id = '')";
+        $transferSql = "(transfer_id IS NOT NULL AND transfer_id <> '')";
 
-        $totals = $pdo->prepare('SELECT kind, COALESCE(SUM(amount), 0) AS total FROM transactions WHERE transaction_date >= :start AND transaction_date < :end GROUP BY kind');
+        $openingQuery = $pdo->prepare("SELECT COALESCE(NULLIF(account, ''), 'bank') AS account, kind, COALESCE(SUM(amount), 0) AS total FROM transactions WHERE transaction_date < :start GROUP BY account, kind");
+        $openingQuery->execute([':start' => $periodStart]);
+        $openingWallets = ['bank' => ['income' => 0, 'expense' => 0], 'cash' => ['income' => 0, 'expense' => 0]];
+        foreach ($openingQuery->fetchAll() as $row) {
+            $walletKey = (string) $row['account'] === 'cash' ? 'cash' : 'bank';
+            $openingWallets[$walletKey][(string) $row['kind']] = (int) $row['total'];
+        }
+        $openingByWallet = [];
+        foreach ($openingWallets as $walletKey => $amounts) {
+            $openingByWallet[$walletKey] = $amounts['income'] - $amounts['expense'];
+        }
+        $openingBalance = $openingByWallet['bank'] + $openingByWallet['cash'];
+
+        // Total "nyata" periode ini (tanpa transfer) untuk kartu ringkasan & target.
+        $totals = $pdo->prepare("SELECT kind, COALESCE(SUM(amount), 0) AS total FROM transactions WHERE transaction_date >= :start AND transaction_date < :end AND {$nonTransferSql} GROUP BY kind");
         $totals->execute([':start' => $periodStart, ':end' => $periodEnd]);
         $byKind = ['income' => 0, 'expense' => 0];
         foreach ($totals->fetchAll() as $row) {
             $byKind[(string) $row['kind']] = (int) $row['total'];
         }
         $periodNet = $byKind['income'] - $byKind['expense'];
-        $endingBalance = $openingBalance + $periodNet;
 
-        $all = $pdo->query("SELECT kind, COALESCE(SUM(amount), 0) AS total FROM transactions GROUP BY kind")->fetchAll();
+        // Rincian per akun pada periode ini (nyata + transfer), untuk saldo Bank/Cash.
+        $walletTotals = $pdo->prepare("SELECT COALESCE(NULLIF(account, ''), 'bank') AS account, kind, COALESCE(SUM(amount), 0) AS total, COALESCE(SUM(CASE WHEN {$transferSql} THEN amount ELSE 0 END), 0) AS transfer_total FROM transactions WHERE transaction_date >= :start AND transaction_date < :end GROUP BY account, kind");
+        $walletTotals->execute([':start' => $periodStart, ':end' => $periodEnd]);
+        $periodWallets = [
+            'bank' => ['income' => 0, 'expense' => 0, 'transfer_in' => 0, 'transfer_out' => 0],
+            'cash' => ['income' => 0, 'expense' => 0, 'transfer_in' => 0, 'transfer_out' => 0],
+        ];
+        foreach ($walletTotals->fetchAll() as $row) {
+            $walletKey = (string) $row['account'] === 'cash' ? 'cash' : 'bank';
+            $kindKey = (string) $row['kind'];
+            $periodWallets[$walletKey][$kindKey] = (int) $row['total'];
+            $periodWallets[$walletKey][$kindKey === 'income' ? 'transfer_in' : 'transfer_out'] = (int) $row['transfer_total'];
+        }
+        $wallets = [];
+        foreach (['bank', 'cash'] as $walletKey) {
+            $endingWallet = app_wallet_balance($pdo, $walletKey, $periodEnd);
+            $wallets[$walletKey] = [
+                'account' => $walletKey,
+                'label' => app_wallet_account_label($walletKey),
+                'balance' => $endingWallet,
+                'opening_balance' => $openingByWallet[$walletKey],
+                'income' => $periodWallets[$walletKey]['income'] - $periodWallets[$walletKey]['transfer_in'],
+                'expense' => $periodWallets[$walletKey]['expense'] - $periodWallets[$walletKey]['transfer_out'],
+                'transfer_in' => $periodWallets[$walletKey]['transfer_in'],
+                'transfer_out' => $periodWallets[$walletKey]['transfer_out'],
+                'period_net' => $endingWallet - $openingByWallet[$walletKey],
+            ];
+        }
+        $endingBalance = $wallets['bank']['balance'] + $wallets['cash']['balance'];
+
+        $all = $pdo->query("SELECT kind, COALESCE(SUM(amount), 0) AS total FROM transactions WHERE {$nonTransferSql} GROUP BY kind")->fetchAll();
         $allByKind = ['income' => 0, 'expense' => 0];
         foreach ($all as $row) {
             $allByKind[(string) $row['kind']] = (int) $row['total'];
@@ -286,7 +327,7 @@ try {
         $target = $targetValue === false ? 0 : (int) $targetValue;
 
         $chart = [];
-        $chartQuery = $pdo->prepare('SELECT kind, COALESCE(SUM(amount), 0) AS total FROM transactions WHERE transaction_date >= :start AND transaction_date < :end GROUP BY kind');
+        $chartQuery = $pdo->prepare("SELECT kind, COALESCE(SUM(amount), 0) AS total FROM transactions WHERE transaction_date >= :start AND transaction_date < :end AND {$nonTransferSql} GROUP BY kind");
         for ($offset = 5; $offset >= 0; $offset--) {
             $chartDate = $offset > 0 ? $anchorMonth->modify('-' . $offset . ' months') : $anchorMonth;
             $chartMonth = $chartDate->format('Y-m');
@@ -301,7 +342,7 @@ try {
             $chart[] = ['month' => $chartMonth, 'label' => $chartDate->format('M'), 'income' => $values['income'], 'expense' => $values['expense']];
         }
 
-        $recentQuery = $pdo->prepare('SELECT t.id, t.kind, t.title, t.category, t.amount, t.transaction_date, t.note, t.user_id, u.display_name AS created_by_name FROM transactions t LEFT JOIN users u ON u.id = t.user_id WHERE t.transaction_date >= :start AND t.transaction_date < :end ORDER BY t.transaction_date DESC, t.id DESC LIMIT 7');
+        $recentQuery = $pdo->prepare('SELECT t.id, t.kind, t.title, t.category, t.amount, t.transaction_date, t.note, t.user_id, t.account, t.transfer_id, u.display_name AS created_by_name FROM transactions t LEFT JOIN users u ON u.id = t.user_id WHERE t.transaction_date >= :start AND t.transaction_date < :end ORDER BY t.transaction_date DESC, t.id DESC LIMIT 7');
         $recentQuery->execute([
             ':start' => $periodStart,
             ':end' => $periodEnd,
@@ -321,6 +362,10 @@ try {
                 'balance' => $endingBalance,
                 'opening_balance' => $openingBalance,
                 'period_net' => $periodNet,
+                'bank_balance' => $wallets['bank']['balance'],
+                'cash_balance' => $wallets['cash']['balance'],
+                'wallet_start_month' => app_wallet_start_month($pdo),
+                'wallets' => $wallets,
                 'previous_month' => $anchorMonth->modify('-1 month')->format('Y-m'),
                 'income' => $byKind['income'],
                 'expense' => $byKind['expense'],
@@ -342,22 +387,80 @@ try {
         if (!app_valid_month($month)) {
             app_json(['ok' => false, 'message' => 'Format bulan tidak valid.'], 422);
         }
-        $query = $pdo->prepare('SELECT t.id, t.kind, t.title, t.category, t.amount, t.transaction_date, t.note, t.user_id, t.created_at, u.display_name AS created_by_name FROM transactions t LEFT JOIN users u ON u.id = t.user_id WHERE SUBSTR(t.transaction_date, 1, 7) = :month ORDER BY t.transaction_date DESC, t.id DESC LIMIT 1000');
-        $query->execute([':month' => $month]);
+        // Akun mutasi: 'bank' (Mutasi Bank) atau 'cash' (Mutasi Cash).
+        // Tanpa parameter lama tetap berarti bank, sesuai data sebelum fitur ini ada.
+        $account = app_wallet_normalize_account($_GET['account'] ?? null, 'bank');
+        if ($account === null) {
+            app_json(['ok' => false, 'message' => 'Akun mutasi tidak dikenali.'], 422);
+        }
+        $periodStart = $month . '-01';
+        $periodEnd = (new DateTimeImmutable($periodStart))->modify('+1 month')->format('Y-m-d');
+        $query = $pdo->prepare("SELECT t.id, t.kind, t.title, t.category, t.amount, t.transaction_date, t.note, t.user_id, t.created_at, t.account, t.transfer_id, u.display_name AS created_by_name FROM transactions t LEFT JOIN users u ON u.id = t.user_id WHERE SUBSTR(t.transaction_date, 1, 7) = :month AND COALESCE(NULLIF(t.account, ''), 'bank') = :account ORDER BY t.transaction_date DESC, t.id DESC LIMIT 1000");
+        $query->execute([':month' => $month, ':account' => $account]);
         $targetQuery = $pdo->prepare('SELECT amount FROM monthly_targets WHERE month_key = :month LIMIT 1');
         $targetQuery->execute([':month' => $month]);
         $targetAmount = $targetQuery->fetchColumn();
-        $summaryQuery = $pdo->prepare('SELECT kind, COALESCE(SUM(amount), 0) AS total FROM transactions WHERE SUBSTR(transaction_date, 1, 7) = :month GROUP BY kind');
-        $summaryQuery->execute([':month' => $month]);
+
+        $nonTransferSql = "(transfer_id IS NULL OR transfer_id = '')";
+        $transferSql = "(transfer_id IS NOT NULL AND transfer_id <> '')";
+        $accountSql = "COALESCE(NULLIF(account, ''), 'bank')";
+
+        // Total nyata akun ini pada bulan terpilih (transfer internal tidak dihitung).
+        $summaryQuery = $pdo->prepare("SELECT kind, COALESCE(SUM(amount), 0) AS total FROM transactions WHERE SUBSTR(transaction_date, 1, 7) = :month AND {$accountSql} = :account AND {$nonTransferSql} GROUP BY kind");
+        $summaryQuery->execute([':month' => $month, ':account' => $account]);
         $summary = ['income' => 0, 'expense' => 0];
         foreach ($summaryQuery->fetchAll() as $row) {
             $summary[(string) $row['kind']] = (int) $row['total'];
         }
+
+        // Total gabungan kedua akun (untuk progres target pengeluaran).
+        $totalQuery = $pdo->prepare("SELECT kind, COALESCE(SUM(amount), 0) AS total FROM transactions WHERE SUBSTR(transaction_date, 1, 7) = :month AND {$nonTransferSql} GROUP BY kind");
+        $totalQuery->execute([':month' => $month]);
+        $summaryTotal = ['income' => 0, 'expense' => 0];
+        foreach ($totalQuery->fetchAll() as $row) {
+            $summaryTotal[(string) $row['kind']] = (int) $row['total'];
+        }
+
+        // Transfer yang masuk/keluar dari akun ini pada bulan terpilih.
+        $transferQuery = $pdo->prepare("SELECT kind, COALESCE(SUM(amount), 0) AS total FROM transactions WHERE SUBSTR(transaction_date, 1, 7) = :month AND {$accountSql} = :account AND {$transferSql} GROUP BY kind");
+        $transferQuery->execute([':month' => $month, ':account' => $account]);
+        $transferIn = 0;
+        $transferOut = 0;
+        foreach ($transferQuery->fetchAll() as $row) {
+            if ((string) $row['kind'] === 'income') $transferIn = (int) $row['total'];
+            elseif ((string) $row['kind'] === 'expense') $transferOut = (int) $row['total'];
+        }
+
+        $openingBalance = app_wallet_balance($pdo, $account, $periodStart);
+        $endingBalance = app_wallet_balance($pdo, $account, $periodEnd);
+        $summary += [
+            'opening_balance' => $openingBalance,
+            'balance' => $endingBalance,
+            'period_net' => $endingBalance - $openingBalance,
+            'net' => $summary['income'] - $summary['expense'],
+            'transfer_in' => $transferIn,
+            'transfer_out' => $transferOut,
+        ];
+
+        $wallets = [];
+        foreach (['bank', 'cash'] as $walletKey) {
+            $wallets[$walletKey] = [
+                'account' => $walletKey,
+                'label' => app_wallet_account_label($walletKey),
+                'balance' => app_wallet_balance($pdo, $walletKey, $periodEnd),
+                'opening_balance' => app_wallet_balance($pdo, $walletKey, $periodStart),
+            ];
+        }
+
         app_json([
             'ok' => true,
             'month' => $month,
+            'account' => $account,
+            'wallet_start_month' => app_wallet_start_month($pdo),
             'target' => $targetAmount === false ? 0 : (int) $targetAmount,
             'summary' => $summary,
+            'summary_total' => $summaryTotal,
+            'wallets' => $wallets,
             'transactions' => array_map('app_clean_transaction', app_attach_receipts($pdo, $query->fetchAll(), 'transaction')),
         ]);
     }
@@ -535,7 +638,9 @@ try {
             }
         }
 
-        $filterSql = '';
+        // Laporan hanya menghitung pemasukan/pengeluaran nyata; tarik/setor
+        // tunai adalah pemindahan antar-akun dan tidak masuk laporan.
+        $filterSql = " AND (transfer_id IS NULL OR transfer_id = '')";
         $filterParams = [];
         if ($category !== '') {
             $filterSql .= ' AND LOWER(category) = LOWER(:category)';
@@ -783,7 +888,8 @@ try {
         $amount = filter_var($input['amount'] ?? null, FILTER_VALIDATE_INT);
         $date = trim(app_scalar_string($input['date'] ?? ''));
         $note = trim(app_scalar_string($input['note'] ?? ''));
-        if (!in_array($kind, ['income', 'expense'], true) || $title === '' || strlen($title) > 100 || $category === '' || strlen($category) > 40 || $amount === false || $amount < 1 || $amount > 999999999999 || !app_valid_date($date) || strlen($note) > 500) {
+        $account = app_wallet_normalize_account($input['account'] ?? null, 'bank');
+        if (!in_array($kind, ['income', 'expense'], true) || $account === null || $title === '' || strlen($title) > 100 || $category === '' || strlen($category) > 40 || $amount === false || $amount < 1 || $amount > 999999999999 || !app_valid_date($date) || strlen($note) > 500) {
             app_json(['ok' => false, 'message' => 'Periksa lagi detail transaksi. Nominal harus lebih dari Rp 0.'], 422);
         }
         try {
@@ -792,18 +898,33 @@ try {
         } catch (RuntimeException $error) {
             app_json(['ok' => false, 'message' => 'Bukti gambar belum bisa dipakai: ' . $error->getMessage()], 422);
         }
-        $insert = $pdo->prepare('INSERT INTO transactions (kind, title, category, amount, transaction_date, note, user_id, created_at) VALUES (:kind, :title, :category, :amount, :date, :note, :user, :created)');
+        // Tarik tunai dari bank / setor tunai dari cash memicu baris pasangan
+        // otomatis di akun tujuan dengan nominal dan tanggal yang sama.
+        // Berlaku hanya sejak bulan awal fitur ini aktif; tanggal sebelum
+        // itu tidak dibuatkan pasangan dan tidak masuk ke Mutasi Cash.
+        $role = $date >= app_wallet_start_month($pdo) ? app_wallet_role($account, $kind, $category) : null;
+        $isTransferSource = $role !== null && $role['side'] === 'source';
+        $transferId = $isTransferSource ? bin2hex(random_bytes(16)) : null;
+        $insert = $pdo->prepare('INSERT INTO transactions (kind, title, category, amount, transaction_date, note, user_id, created_at, account, transfer_id) VALUES (:kind, :title, :category, :amount, :date, :note, :user, :created, :account, :transfer_id)');
         $pdo->beginTransaction();
         try {
             $category = app_category_name($pdo, $kind, $category);
+            if ($isTransferSource) $category = app_category_name($pdo, $kind, $role['category']);
             $insert->execute([
                 ':kind' => $kind, ':title' => $title, ':category' => $category,
                 ':amount' => $amount, ':date' => $date, ':note' => $note === '' ? null : $note,
                 ':user' => $user['id'], ':created' => $now,
+                ':account' => $account, ':transfer_id' => $transferId,
             ]);
             $transactionId = (int) $pdo->lastInsertId();
             if ($receipt !== null) {
                 app_save_receipt($pdo, 'transaction', $transactionId, $receipt, (int) $user['id'], $now);
+            }
+            if ($isTransferSource) {
+                app_wallet_insert_mirror($pdo, [
+                    'title' => $title, 'amount' => $amount, 'date' => $date,
+                    'note' => $note, 'user_id' => (int) $user['id'],
+                ], $role, $transferId, $now);
             }
             $pdo->commit();
         } catch (Throwable $error) {
@@ -812,59 +933,158 @@ try {
             }
             throw $error;
         }
+        $transferText = '';
+        if ($isTransferSource) {
+            $transferText = $account === 'bank'
+                ? ' Saldo Mutasi Bank berkurang ' . app_format_amount($amount) . ' dan Mutasi Cash bertambah ' . app_format_amount($amount) . ' (tarik tunai, bukan pengeluaran).'
+                : ' Saldo Mutasi Cash berkurang ' . app_format_amount($amount) . ' dan Mutasi Bank bertambah ' . app_format_amount($amount) . ' (setor tunai, bukan pengeluaran).';
+        }
         // Kirim notifikasi keuangan jika diaktifkan di pengaturan
         $notifyTypes = app_wa_notify_settings()['types'] ?? ['reminders'];
         if (in_array('finance', $notifyTypes, true) && $kind) {
-            $financeMsg = '💰 Transaksi baru • ' . ($kind === 'income' ? 'Uang masuk' : 'Uang keluar') . "\n"
-                . $title . ' • ' . app_format_amount($amount) . "\n"
-                . 'Kategori: ' . $category . ' • ' . $date . "\n"
-                . 'Oleh: ' . $user['display_name']
-                . ($note !== '' ? "\nCatatan: " . $note : '')
-                . ($receipt !== null ? "\nBukti gambar tersimpan di website." : '');
+            if ($isTransferSource) {
+                $financeMsg = '🔁 ' . ($account === 'bank' ? 'Tarik tunai Bank → Cash' : 'Setor tunai Cash → Bank') . "\n"
+                    . $title . ' • ' . app_format_amount($amount) . "\n"
+                    . 'Kategori: ' . $category . ' • ' . $date . "\n"
+                    . 'Oleh: ' . $user['display_name'];
+            } else {
+                $financeMsg = '💰 Transaksi baru • ' . ($kind === 'income' ? 'Uang masuk' : 'Uang keluar') . ' (' . app_wallet_account_label($account) . ")\n"
+                    . $title . ' • ' . app_format_amount($amount) . "\n"
+                    . 'Kategori: ' . $category . ' • ' . $date . "\n"
+                    . 'Oleh: ' . $user['display_name']
+                    . ($note !== '' ? "\nCatatan: " . $note : '')
+                    . ($receipt !== null ? "\nBukti gambar tersimpan di website." : '');
+            }
             try { app_send_whatsapp_broadcast($financeMsg); } catch (Throwable $e) { /* jangan gagalkan transaksi */ }
         }
         app_json([
             'ok' => true,
-            'message' => $receipt === null
+            'message' => ($receipt === null
                 ? 'Transaksi berhasil disimpan.'
-                : 'Transaksi dan bukti gambar (' . app_format_bytes((int) strlen((string) $receipt['bytes'])) . ') berhasil disimpan.',
+                : 'Transaksi dan bukti gambar (' . app_format_bytes((int) strlen((string) $receipt['bytes'])) . ') berhasil disimpan.') . $transferText,
             'has_receipt' => $receipt !== null,
+            'account' => $account,
+            'is_transfer' => $isTransferSource,
+            'transfer_to' => $isTransferSource ? $role['other_account'] : null,
+            'transfer_amount' => $isTransferSource ? $amount : 0,
+            'month' => substr($date, 0, 7),
         ]);
     }
 
-    // Mengubah transaksi yang sudah tercatat: jenis, nama, kategori, nominal, tanggal, catatan.
+    // Mengubah transaksi yang sudah tercatat: jenis, akun, nama, kategori, nominal, tanggal, catatan.
+    // Baris pasangan tarik/setor tunai selalu disinkronkan; mengubah kategori
+    // menjauh dari tarik/setor tunai melepas pasangan (baris lawan dihapus).
     if ($action === 'transaction/update' && $method === 'POST') {
         $id = filter_var($input['id'] ?? null, FILTER_VALIDATE_INT);
         if (!$id || $id < 1) {
             app_json(['ok' => false, 'message' => 'Transaksi tidak ditemukan.'], 422);
         }
-        $owner = app_entity_owner_id($pdo, 'transaction', (int) $id);
-        if ($owner === null) {
+        $existingQuery = $pdo->prepare('SELECT id, kind, title, category, amount, transaction_date, note, user_id, account, transfer_id FROM transactions WHERE id = :id LIMIT 1');
+        $existingQuery->execute([':id' => $id]);
+        $existing = $existingQuery->fetch();
+        if (!$existing) {
             app_json(['ok' => false, 'message' => 'Transaksi sudah tidak ada.'], 404);
         }
+        $owner = (int) $existing['user_id'];
         if (!app_can_manage_entity($user, $owner)) {
             app_json(['ok' => false, 'message' => 'Kamu hanya bisa mengubah transaksi yang kamu catat.'], 403);
         }
+        $existingAccount = app_wallet_normalize_account($existing['account'] ?? null, 'bank') ?? 'bank';
+        $existingTransferId = trim((string) ($existing['transfer_id'] ?? ''));
         $kind = app_scalar_string($input['kind'] ?? '');
         $title = trim(app_scalar_string($input['title'] ?? ''));
         $category = trim(app_scalar_string($input['category'] ?? 'Lainnya', 'Lainnya'));
         $amount = filter_var($input['amount'] ?? null, FILTER_VALIDATE_INT);
         $date = trim(app_scalar_string($input['date'] ?? ''));
         $note = trim(app_scalar_string($input['note'] ?? ''));
-        if (!in_array($kind, ['income', 'expense'], true) || $title === '' || strlen($title) > 100 || $category === '' || strlen($category) > 40 || $amount === false || $amount < 1 || $amount > 999999999999 || !app_valid_date($date) || strlen($note) > 500) {
+        // Klien lama yang tidak mengirim akun mempertahankan akun baris ini.
+        $account = app_wallet_normalize_account($input['account'] ?? null, $existingAccount);
+        if (!in_array($kind, ['income', 'expense'], true) || $account === null || $title === '' || strlen($title) > 100 || $category === '' || strlen($category) > 40 || $amount === false || $amount < 1 || $amount > 999999999999 || !app_valid_date($date) || strlen($note) > 500) {
             app_json(['ok' => false, 'message' => 'Periksa lagi detail transaksi. Nominal harus lebih dari Rp 0.'], 422);
         }
-        $category = app_category_name($pdo, $kind, $category);
-        $update = $pdo->prepare('UPDATE transactions SET kind = :kind, title = :title, category = :category, amount = :amount, transaction_date = :date, note = :note WHERE id = :id');
-        $update->execute([
-            ':kind' => $kind, ':title' => $title, ':category' => $category,
-            ':amount' => $amount, ':date' => $date, ':note' => $note === '' ? null : $note, ':id' => $id,
-        ]);
+
+        // Di luar bulan awal fitur, baris diperlakukan sebagai transaksi
+        // biasa (tanpa pasangan) — termasuk bila tanggalnya digeser ke
+        // sebelum bulan awal, pasangannya ikut dilepas.
+        $role = $date >= app_wallet_start_month($pdo) ? app_wallet_role($account, $kind, $category) : null;
+        $pdo->beginTransaction();
+        try {
+            $category = app_category_name($pdo, $kind, $category);
+            if ($role !== null) $category = app_category_name($pdo, $kind, $role['category']);
+
+            $sibling = null;
+            if ($existingTransferId !== '') {
+                $siblingQuery = $pdo->prepare('SELECT id, kind, account FROM transactions WHERE transfer_id = :transfer_id AND id <> :id ORDER BY id LIMIT 1');
+                $siblingQuery->execute([':transfer_id' => $existingTransferId, ':id' => (int) $id]);
+                $sibling = $siblingQuery->fetch() ?: null;
+            }
+
+            $keepPair = $role !== null && $sibling !== null
+                && app_wallet_normalize_account($sibling['account'] ?? null, 'bank') === $role['other_account']
+                && (string) $sibling['kind'] === $role['other_kind'];
+            $createPair = $role !== null && $role['side'] === 'source' && !$keepPair;
+            $breakPair = $sibling !== null && !$keepPair && !$createPair;
+            // Pasangan lama yang akun/jenisnya tidak lagi cocok dengan sisi
+            // baru juga dilepas, kecuali baris ini sendiri yang kini menjadi
+            // sumber pasangan baru (mis. sisi mirror diubah jadi sumber).
+            if ($sibling !== null && !$keepPair && $createPair) $breakPair = true;
+
+            $transferId = $existingTransferId !== '' && ($keepPair || $createPair) ? $existingTransferId : null;
+            if ($createPair && $sibling === null) {
+                $transferId = bin2hex(random_bytes(16));
+            } elseif ($createPair && $existingTransferId === '') {
+                $transferId = bin2hex(random_bytes(16));
+            }
+
+            if ($sibling !== null && ($breakPair || $createPair)) {
+                $dropReceipt = $pdo->prepare("DELETE FROM attachments WHERE entity_type = 'transaction' AND entity_id = :id");
+                $dropReceipt->execute([':id' => (int) $sibling['id']]);
+                $dropSibling = $pdo->prepare('DELETE FROM transactions WHERE id = :id');
+                $dropSibling->execute([':id' => (int) $sibling['id']]);
+            }
+
+            $update = $pdo->prepare('UPDATE transactions SET kind = :kind, title = :title, category = :category, amount = :amount, transaction_date = :date, note = :note, account = :account, transfer_id = :transfer_id WHERE id = :id');
+            $update->execute([
+                ':kind' => $kind, ':title' => $title, ':category' => $category,
+                ':amount' => $amount, ':date' => $date, ':note' => $note === '' ? null : $note,
+                ':account' => $account, ':transfer_id' => $transferId, ':id' => $id,
+            ]);
+
+            if ($keepPair && $transferId !== null) {
+                $otherCategory = app_category_name($pdo, $role['other_kind'], $role['other_category']);
+                $syncSibling = $pdo->prepare('UPDATE transactions SET title = :title, category = :category, amount = :amount, transaction_date = :date, note = :note WHERE id = :id');
+                $syncSibling->execute([
+                    ':title' => $title, ':category' => $otherCategory,
+                    ':amount' => $amount, ':date' => $date,
+                    ':note' => $note === '' ? null : $note, ':id' => (int) $sibling['id'],
+                ]);
+            } elseif ($createPair && $transferId !== null) {
+                app_wallet_insert_mirror($pdo, [
+                    'title' => $title, 'amount' => $amount, 'date' => $date,
+                    'note' => $note, 'user_id' => $owner,
+                ], $role, $transferId, $now);
+            }
+            $pdo->commit();
+        } catch (Throwable $error) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $error;
+        }
+
+        $pairText = '';
+        if ($keepPair) {
+            $pairText = ' Pasangan ' . ($role['other_account'] === 'cash' ? 'Mutasi Cash' : 'Mutasi Bank') . ' ikut diperbarui sebesar ' . app_format_amount($amount) . '.';
+        } elseif ($createPair) {
+            $pairText = ' Pasangan otomatis dibuat di Mutasi ' . app_wallet_account_label($role['other_account']) . ' sebesar ' . app_format_amount($amount) . '.';
+        } elseif ($breakPair) {
+            $pairText = ' Pasangan transfernya dilepas karena baris ini bukan lagi tarik/setor tunai.';
+        }
         app_json([
             'ok' => true,
-            'message' => 'Transaksi berhasil diperbarui.',
+            'message' => 'Transaksi berhasil diperbarui.' . $pairText,
             'transaction_date' => $date,
             'month' => substr($date, 0, 7),
+            'account' => $account,
+            'is_transfer' => $keepPair || $createPair,
         ]);
     }
 
@@ -888,8 +1108,10 @@ try {
             $amount = filter_var($row['amount'] ?? null, FILTER_VALIDATE_INT);
             $date = trim(app_scalar_string($row['date'] ?? ''));
             $note = trim(app_scalar_string($row['note'] ?? ''));
+            $account = app_wallet_normalize_account($row['account'] ?? null, 'bank');
             $problems = [];
             if (!in_array($kind, ['income', 'expense'], true)) $problems[] = 'jenis tidak valid';
+            if ($account === null) $problems[] = 'akun tidak valid (isi Bank atau Cash)';
             if ($title === '' || strlen($title) > 100) $problems[] = 'nama transaksi wajib diisi (maks. 100 karakter)';
             if ($category === '' || strlen($category) > 40) $problems[] = 'kategori tidak valid';
             if ($amount === false || $amount < 1 || $amount > 999999999999) $problems[] = 'nominal tidak valid';
@@ -899,28 +1121,42 @@ try {
                 $errors[] = ['row' => $rowNumber, 'message' => implode('; ', $problems)];
                 continue;
             }
-            $validRows[] = ['kind' => $kind, 'title' => $title, 'category' => $category, 'amount' => $amount, 'date' => $date, 'note' => $note];
+            $validRows[] = ['kind' => $kind, 'title' => $title, 'category' => $category, 'amount' => $amount, 'date' => $date, 'note' => $note, 'account' => $account];
         }
         if ($validRows === []) {
             app_json(['ok' => false, 'message' => 'Tidak ada transaksi valid untuk diimpor.', 'imported' => 0, 'skipped' => count($errors), 'errors' => array_slice($errors, 0, 20)], 422);
         }
-        $insert = $pdo->prepare('INSERT INTO transactions (kind, title, category, amount, transaction_date, note, user_id, created_at) VALUES (:kind, :title, :category, :amount, :date, :note, :user, :created)');
+        $insert = $pdo->prepare('INSERT INTO transactions (kind, title, category, amount, transaction_date, note, user_id, created_at, account, transfer_id) VALUES (:kind, :title, :category, :amount, :date, :note, :user, :created, :account, :transfer_id)');
+        $transferCount = 0;
         $pdo->beginTransaction();
         try {
+            $walletStartMonth = app_wallet_start_month($pdo);
             foreach ($validRows as $row) {
                 $row['category'] = app_category_name($pdo, $row['kind'], $row['category']);
+                $role = $row['date'] >= $walletStartMonth ? app_wallet_role($row['account'], $row['kind'], $row['category']) : null;
+                $isTransferSource = $role !== null && $role['side'] === 'source';
+                if ($isTransferSource) $row['category'] = app_category_name($pdo, $row['kind'], $role['category']);
+                $transferId = $isTransferSource ? bin2hex(random_bytes(16)) : null;
                 $insert->execute([
                     ':kind' => $row['kind'], ':title' => $row['title'], ':category' => $row['category'],
                     ':amount' => $row['amount'], ':date' => $row['date'], ':note' => $row['note'] === '' ? null : $row['note'],
                     ':user' => $user['id'], ':created' => $now,
+                    ':account' => $row['account'], ':transfer_id' => $transferId,
                 ]);
+                if ($isTransferSource) {
+                    app_wallet_insert_mirror($pdo, [
+                        'title' => $row['title'], 'amount' => $row['amount'], 'date' => $row['date'],
+                        'note' => $row['note'], 'user_id' => (int) $user['id'],
+                    ], $role, $transferId, $now);
+                    $transferCount++;
+                }
             }
             $pdo->commit();
         } catch (Throwable $error) {
             if ($pdo->inTransaction()) $pdo->rollBack();
             throw $error;
         }
-        app_json(['ok' => true, 'message' => 'Transaksi berhasil diimpor.', 'imported' => count($validRows), 'skipped' => count($errors), 'errors' => array_slice($errors, 0, 20)]);
+        app_json(['ok' => true, 'message' => 'Transaksi berhasil diimpor.' . ($transferCount > 0 ? ' Sebanyak ' . $transferCount . ' tarik/setor tunai juga dibuat pasangannya di akun tujuan.' : ''), 'imported' => count($validRows), 'transfers' => $transferCount, 'skipped' => count($errors), 'errors' => array_slice($errors, 0, 20)]);
     }
 
     if ($action === 'transaction/delete' && $method === 'POST') {
@@ -928,20 +1164,44 @@ try {
         if (!$id || $id < 1) {
             app_json(['ok' => false, 'message' => 'Transaksi tidak ditemukan.'], 422);
         }
-        $query = $pdo->prepare('SELECT user_id FROM transactions WHERE id = :id');
+        $query = $pdo->prepare('SELECT user_id, transfer_id FROM transactions WHERE id = :id');
         $query->execute([':id' => $id]);
-        $owner = $query->fetchColumn();
-        if ($owner === false) {
+        $row = $query->fetch();
+        if (!$row) {
             app_json(['ok' => false, 'message' => 'Transaksi sudah tidak ada.'], 404);
         }
-        if ($user['role'] !== 'admin' && (int) $owner !== $user['id']) {
+        if ($user['role'] !== 'admin' && (int) $row['user_id'] !== $user['id']) {
             app_json(['ok' => false, 'message' => 'Kamu hanya bisa menghapus transaksi yang kamu catat.'], 403);
         }
-        $dropReceipt = $pdo->prepare("DELETE FROM attachments WHERE entity_type = 'transaction' AND entity_id = :id");
-        $dropReceipt->execute([':id' => $id]);
-        $delete = $pdo->prepare('DELETE FROM transactions WHERE id = :id');
-        $delete->execute([':id' => $id]);
-        app_json(['ok' => true, 'message' => 'Transaksi dihapus.']);
+        // Baris pasangan tarik/setor tunai dihapus sekalian supaya kedua
+        // akun tetap seimbang; bukti gambar kedua baris ikut terhapus.
+        $transferId = trim((string) ($row['transfer_id'] ?? ''));
+        $ids = [(int) $id];
+        if ($transferId !== '') {
+            $siblingQuery = $pdo->prepare('SELECT id FROM transactions WHERE transfer_id = :transfer_id AND id <> :id');
+            $siblingQuery->execute([':transfer_id' => $transferId, ':id' => (int) $id]);
+            foreach ($siblingQuery->fetchAll() as $sibling) {
+                $ids[] = (int) $sibling['id'];
+            }
+        }
+        $pdo->beginTransaction();
+        try {
+            $dropReceipt = $pdo->prepare("DELETE FROM attachments WHERE entity_type = 'transaction' AND entity_id = :id");
+            $delete = $pdo->prepare('DELETE FROM transactions WHERE id = :id');
+            foreach ($ids as $deleteId) {
+                $dropReceipt->execute([':id' => $deleteId]);
+                $delete->execute([':id' => $deleteId]);
+            }
+            $pdo->commit();
+        } catch (Throwable $error) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $error;
+        }
+        app_json([
+            'ok' => true,
+            'message' => $transferId !== '' ? 'Transaksi dan pasangan transfernya dihapus.' : 'Transaksi dihapus.',
+            'deleted_pair' => $transferId !== '',
+        ]);
     }
 
     if ($action === 'target/save' && $method === 'POST') {
@@ -1806,6 +2066,9 @@ function app_clean_transaction(array $row): array
     $row['id'] = (int) $row['id'];
     $row['amount'] = (int) $row['amount'];
     $row['user_id'] = (int) $row['user_id'];
+    $row['account'] = app_wallet_normalize_account($row['account'] ?? null, 'bank') ?? 'bank';
+    $row['transfer_id'] = isset($row['transfer_id']) && trim((string) $row['transfer_id']) !== '' ? (string) $row['transfer_id'] : null;
+    $row['is_transfer'] = $row['transfer_id'] !== null;
     return $row;
 }
 

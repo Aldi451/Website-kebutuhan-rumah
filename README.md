@@ -4,9 +4,10 @@ Website pribadi bergaya dashboard merchant/fintech: ringkas, bersih, dengan akse
 
 ## Fitur
 
-- **Ringkasan keuangan:** saldo dari transaksi yang tercatat, pemasukan/pengeluaran bulan ini, grafik arus kas enam bulan, dan transaksi terbaru.
+- **Ringkasan keuangan:** saldo dari transaksi yang tercatat, pemasukan/pengeluaran bulan ini, grafik arus kas enam bulan, dan transaksi terbaru. Saldo dirinci menjadi **Saldo Bank** dan **Saldo Cash**.
 - **Catat uang masuk & keluar:** kategori, tanggal, nominal Rupiah, catatan opsional, dan **bukti foto** yang boleh dikosongkan. Semua anggota rumah berbagi buku catatan yang sama; tiap baris tetap mencantumkan pembuatnya.
-- **Ubah catatan (edit):** transaksi pada tabel **Keuangan** dan pengingat pada daftar **Pengingat** bisa diedit lewat ikon pensil — nominal, tanggal, kategori, catatan, bahkan jenis transaksi atau jadwal pengingatnya. Bukti foto yang sudah ada tetap tersimpan kecuali kamu memilih foto baru.
+- **Mutasi Bank & Mutasi Cash:** menu **Keuangan** sekarang bernama **Mutasi Bank**, dan ada menu baru **Mutasi Cash** untuk uang tunai. Setiap transaksi memilih akun Bank atau Cash di form. Kategori **Tarik tunai** pada pengeluaran bank otomatis mengurangi saldo bank dan menambah saldo cash sebesar nominal yang sama (sebaliknya, kategori **Setor tunai** pada pengeluaran cash memindahkan uang kembali ke bank). Fitur ini berlaku mulai bulan saat pertama kali aktif; bulan-bulan sebelumnya diabaikan untuk Mutasi Cash.
+- **Ubah catatan (edit):** transaksi pada tabel **Mutasi Bank**/**Mutasi Cash** dan pengingat pada daftar **Pengingat** bisa diedit lewat ikon pensil — nominal, tanggal, kategori, catatan, bahkan jenis transaksi atau jadwal pengingatnya. Bukti foto yang sudah ada tetap tersimpan kecuali kamu memilih foto baru.
 - **Laporan keuangan:** pilih satu tanggal acuan khusus; tabel per kategori otomatis membandingkan Today, Yesterday, variannya, MTD/LMTD, serta YTD/LYTD beserta variannya. Tanggal acuan menggerakkan semua rentang; hasil matriks bisa diunduh sebagai CSV.
 - **Target pengeluaran bulanan:** buat batas belanja untuk bulan yang dipilih dan lihat progres dari total uang keluar.
 - **Anggaran per kategori + saran Gemini (opsional):** bagi estimasi pemasukan ke tiap kategori dalam rupiah atau persen, bandingkan dengan pengeluaran nyata, dan minta usulan pembagian dari AI Gemini supaya cukup tanpa berutang.
@@ -155,6 +156,33 @@ Kolom **Tanggal** wajib, kolom **Jam** boleh dikosongkan:
   sudah dikabari, jadi cron tidak mengirim pesan yang sama dua kali.
 - Semua anggota rumah yang login boleh memakai tombol kirim manual; hasilnya masuk ke WhatsApp
   rumah yang sama.
+
+## Mutasi Bank dan Mutasi Cash
+
+Uang rumah dibagi menjadi dua akun yang dipantau terpisah:
+
+- **Mutasi Bank** — uang masuk/keluar yang melewati bank (gaji, transfer, tagihan bank, dst.).
+- **Mutasi Cash** — uang tunai yang dipegang di rumah/dompet.
+
+Setiap transaksi menyimpan akunnya (`bank` secara default untuk data lama, atau `cash`). Di form transaksi ada pilihan **Akun / mutasi**; halaman Mutasi Bank/Cash membuka form dengan akun halamannya sendiri.
+
+### Tarik tunai dan setor tunai
+
+Tarik/setor tunai adalah **pemindahan antar-akun**, bukan pemasukan atau pengeluaran:
+
+1. Catat **uang keluar** di Mutasi Bank dengan kategori **Tarik tunai** (misalnya “Tarik tunai ATM”, Rp500.000). Saldo Mutasi Bank langsung berkurang Rp500.000 dan Mutasi Cash bertambah Rp500.000 lewat baris pasangan otomatis berkategori Tarik tunai pada tanggal yang sama.
+2. Sebaliknya, kategori **Setor tunai** pada pengeluaran cash membuat pasangan pemasukan di Mutasi Bank.
+
+Baris pasangan ditandai dengan lencana “→ Mutasi Cash / ← Mutasi Bank” dan selalu sinkron:
+
+- Mengubah nominal/tanggal/nama pada salah satu sisi ikut mengubah sisi pasangannya.
+- Menghapus salah satu sisi menghapus pasangannya juga.
+- Mengganti kategori menjauh dari Tarik tunai/Setor tunai melepas pasangan (baris pasangannya dihapus).
+- Tarik/setor tunai **tidak** dihitung sebagai uang masuk/keluar pada Ringkasan, Laporan, Anggaran, target bulanan, dan rekap bot WhatsApp — totalnya tidak dobel. Keduanya hanya berpengaruh pada saldo masing-masing akun.
+- Import Excel/clipboard menerima kolom opsional **Akun** (Bank/Cash) sebagai kolom terakhir; tanpa kolom itu baris masuk ke Mutasi Bank, kecuali saat import dibuka dari Mutasi Cash. Baris Tarik tunai dari import juga dibuatkan pasangannya otomatis.
+- **Berlaku sejak bulan ini saja:** fitur dimulai pada bulan saat update pertama kali aktif di website (tersimpan sebagai bulan awal fitur). Transaksi pada bulan-bulan sebelumnya diabaikan untuk cash — tarik tunai bulan lalu tidak diberi pasangan dan tidak masuk ke Mutasi Cash, termasuk bila tanggalnya diinput mundur (backdate) setelah fitur aktif. Data lama berkategori “Tarik tunai” hanya diberi pasangan cash bila tanggalnya sejak bulan awal fitur tersebut.
+
+Halaman Ringkasan menampilkan Saldo Bank dan Saldo Cash beserta jumlah tarik tunai pada bulan terpilih; bot WhatsApp (akses admin) juga menjawab rincian saldo keduanya pada perintah `saldo`.
 
 ## Laporan keuangan
 

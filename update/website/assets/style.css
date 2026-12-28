@@ -362,6 +362,33 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .finance-metric { padding: 17px 18px; }
 .finance-metric .stat-label { display: flex; align-items: center; gap: 7px; }
 .finance-metric .stat-value { margin-top: 12px; font-size: 20px; }
+/* Mutasi Bank & Mutasi Cash */
+.finance-metric .stat-label svg { width: 14px; height: 14px; }
+.finance-metric .stat-helper { margin-top: 7px; color: #8a9ba0; font-size: 10px; line-height: 1.5; }
+.wallet-strip-grid { grid-template-columns: 1fr 1fr; margin-bottom: 18px; }
+.wallet-strip-card { padding: 16px 18px; }
+.wallet-strip-head { display: flex; align-items: center; gap: 10px; }
+.wallet-strip-head strong { display: block; color: #3e515a; font-size: 12px; }
+.wallet-strip-head small { display: block; margin-top: 2px; color: #9aa5aa; font-size: 9px; }
+.wallet-strip-head .btn-link { margin-left: auto; }
+.wallet-strip-icon { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 10px; color: var(--brand-dark); background: #eef6f3; }
+.wallet-strip-icon.cash { color: #8a6d1d; background: #fbf3df; }
+.wallet-strip-icon svg { width: 17px; height: 17px; }
+.wallet-strip-card .stat-value { margin-top: 10px; font-size: 19px; }
+.wallet-strip-note { margin: 7px 0 0; color: #8a9ba0; font-size: 10px; line-height: 1.55; }
+.wallet-transfer-banner { display: flex; align-items: flex-start; gap: 9px; margin: -4px 0 17px; padding: 12px 14px; border: 1px solid #dcebe4; border-radius: 13px; color: #38604f; background: #f2f8f4; font-size: 11px; line-height: 1.6; }
+.wallet-transfer-banner svg { width: 15px; height: 15px; flex: none; margin-top: 1px; }
+.wallet-badge { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; padding: 2px 7px; border-radius: 999px; color: #51776a; background: #eef6f1; font-size: 8.5px; font-weight: 700; white-space: nowrap; }
+.wallet-badge svg { width: 10px; height: 10px; }
+.transaction-main .wallet-badge { margin-top: 3px; width: fit-content; }
+.wallet-recap { margin: 4px 0 0; }
+.wallet-recap > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid #f1f3f4; }
+.wallet-recap dt { color: #8a9ba0; font-size: 10px; }
+.wallet-recap dd { margin: 0; color: #3e515a; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.wallet-recap .wallet-recap-total { border-bottom: 0; }
+.wallet-recap .wallet-recap-total dt { color: #3e515a; font-weight: 700; }
+.wallet-recap .wallet-recap-total dd { font-size: 13px; }
+.wallet-transfer-hint { padding: 9px 11px; border-radius: 10px; color: #38604f; background: #f2f8f4; line-height: 1.55; }
 .finance-layout { grid-template-columns: minmax(0, 1.55fr) minmax(260px, .75fr); align-items: start; }
 .table-wrap { overflow-x: auto; }
 .data-table { width: 100%; border-collapse: collapse; text-align: left; }
@@ -684,6 +711,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .report-category-amount { text-align: left; }
   .report-projection-grid { grid-template-columns: 1fr; }
   .finance-metric { padding: 14px; }
+  .wallet-strip-grid { grid-template-columns: 1fr; gap: 9px; margin-bottom: 11px; }
   .finance-metric .stat-value { font-size: 17px; }
   .finance-filter { width: 100%; }
   .finance-filter .month-input { flex: 1; width: auto; }
