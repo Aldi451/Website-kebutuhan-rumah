@@ -17,6 +17,10 @@
     dashboard: null,
     dashboardMonth: currentMonth(),
     finance: null,
+    cash: null,
+    cashFilter: 'all',
+    walletStartMonth: null,
+    importAccount: 'bank',
     financeMonth: currentMonth(),
     budget: null,
     budgetMonth: currentMonth(),
@@ -45,6 +49,9 @@
   const ICONS = {
     home: '<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-6H9v6H5a2 2 0 0 1-2-2z"/><path d="M9 21v-6h6v6"/>',
     wallet: '<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 9h18M16 15h2"/><path d="M7 5V3h10v2"/>',
+    bank: '<path d="M3 21h18M5 18h14M6 18v-7M10 18v-7M14 18v-7M18 18v-7M12 3 3 8h18l-9-5Z"/>',
+    cash: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6 12h.01M18 12h.01"/>',
+    swap: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
     bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/>',
     users: '<path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
     settings: '<circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.7 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.7-1l-1.7.7-1.4-2.4L5.3 15a8 8 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.7-1L9 7.4h2.8l.3 1.8a8 8 0 0 1 1.7 1l1.7-.7 1.4 2.4-1.4 1.1a8 8 0 0 1-.1 2z"/>',
@@ -81,7 +88,8 @@
 
   const NAV_ITEMS = [
     { id: 'dashboard', label: 'Ringkasan', icon: 'home' },
-    { id: 'finance', label: 'Keuangan', icon: 'wallet' },
+    { id: 'finance', label: 'Mutasi Bank', icon: 'bank' },
+    { id: 'cash', label: 'Mutasi Cash', icon: 'cash' },
     { id: 'budget', label: 'Anggaran', icon: 'target' },
     { id: 'report', label: 'Laporan', icon: 'chart' },
     { id: 'reminders', label: 'Pengingat', icon: 'bell' },
@@ -128,6 +136,84 @@
 
   function money(value) {
     return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(Number(value || 0)).replace(/\u00a0/g, ' ');
+  }
+
+  // Grouping ribuan saat mengetik nominal: "300000" ditampilkan "300,000".
+  // Nilai yang dikirim ke server tetap angka mentah (tanpa pemisah).
+  function groupAmountValue(value) {
+    const digits = String(value ?? '').replace(/[^0-9]/g, '').replace(/^0+(?=\d)/, '');
+    if (!digits) return '';
+    return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  function groupedAmountNumber(value) {
+    const digits = String(value ?? '').replace(/[^0-9]/g, '');
+    return digits ? Number(digits) : NaN;
+  }
+
+  // Format ulang isi input nominal sambil menjaga posisi kursor per digit.
+  function applyAmountGrouping(input) {
+    if (!input || typeof input.value !== 'string') return;
+    const raw = input.value;
+    const cursor = typeof input.selectionStart === 'number' ? input.selectionStart : raw.length;
+    const digitsBefore = raw.slice(0, cursor).replace(/[^0-9]/g, '').length;
+    const grouped = groupAmountValue(raw);
+    if (input.value === grouped) return;
+    input.value = grouped;
+    if (typeof input.setSelectionRange !== 'function') return;
+    let pos = 0;
+    let seen = 0;
+    while (pos < grouped.length && seen < digitsBefore) {
+      if (grouped[pos] >= '0' && grouped[pos] <= '9') seen += 1;
+      pos += 1;
+    }
+    try { input.setSelectionRange(pos, pos); } catch (error) { /* posisi kursor tidak tersedia */ }
+  }
+
+  // Mutasi Bank & Mutasi Cash. Kategori transfer harus sama dengan server:
+  // bank + keluar + "tarik tunai" -> cash + masuk; cash + keluar + "setor tunai" -> bank + masuk.
+  function walletKey(value) {
+    return String(value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+  function walletAccountOf(item) {
+    return walletKey(item?.account) === 'cash' ? 'cash' : 'bank';
+  }
+  function walletLabel(account) {
+    return account === 'cash' ? 'Cash' : 'Bank';
+  }
+  function walletTransferRole(account, kind, category) {
+    const key = walletKey(category);
+    const tarik = ['tarik tunai', 'penarikan tunai', 'tarikan tunai', 'ambil tunai'].includes(key);
+    const setor = ['setor tunai', 'setoran tunai', 'menyetor tunai'].includes(key);
+    if (tarik && account === 'bank' && kind === 'expense') return { side: 'source', otherAccount: 'cash', otherKind: 'income', otherCategory: 'Tarik tunai' };
+    if (tarik && account === 'cash' && kind === 'income') return { side: 'mirror', otherAccount: 'bank', otherKind: 'expense', otherCategory: 'Tarik tunai' };
+    if (setor && account === 'cash' && kind === 'expense') return { side: 'source', otherAccount: 'bank', otherKind: 'income', otherCategory: 'Setor tunai' };
+    if (setor && account === 'bank' && kind === 'income') return { side: 'mirror', otherAccount: 'cash', otherKind: 'expense', otherCategory: 'Setor tunai' };
+    return null;
+  }
+  function walletIsTransfer(item) {
+    return !!(item?.is_transfer || item?.transfer_id);
+  }
+  // Fitur Mutasi Cash dimulai pada wallet_start_month dari server; tanggal
+  // sebelum itu tidak dibuatkan pasangan dan tidak masuk Mutasi Cash.
+  function walletBeforeStart(value) {
+    const start = String(state.walletStartMonth || '');
+    const text = String(value || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(text) && !/^\d{4}-\d{2}$/.test(text)) return false;
+    if (!/^\d{4}-\d{2}-01$/.test(start)) return false;
+    return (text.length === 7 ? `${text}-01` : text) < start;
+  }
+  function walletStartLabel() {
+    return state.walletStartMonth ? monthLabel(state.walletStartMonth.slice(0, 7)) : '';
+  }
+  // Lencana kecil pada baris mutasi transfer agar arah pindahnya terbaca.
+  function walletTransferBadge(item) {
+    if (!walletIsTransfer(item)) return '';
+    const account = walletAccountOf(item);
+    const role = walletTransferRole(account, item.kind, item.category);
+    let text = 'Transfer antar-akun';
+    if (role) text = role.side === 'source' ? `→ Mutasi ${walletLabel(role.otherAccount)}` : `← Mutasi ${walletLabel(role.otherAccount)}`;
+    return `<span class="wallet-badge">${icon('swap')} ${escapeHtml(text)}</span>`;
   }
 
   function monthLabel(value) {
@@ -474,7 +560,7 @@
     const target = Number(id);
     const pools = entityType === 'reminder'
       ? [state.reminders?.reminders, state.dashboard?.reminders]
-      : [state.finance?.transactions, state.dashboard?.transactions];
+      : [state.finance?.transactions, state.cash?.transactions, state.dashboard?.transactions];
     for (const pool of pools) {
       const found = (pool || []).find((row) => Number(row.id) === target);
       if (found) return found;
@@ -542,6 +628,7 @@
     state.dashboard = null;
     if (!context.entityType || context.entityType === 'transaction') {
       state.finance = null;
+      state.cash = null;
       state.report = null;
       state.reportKey = '';
     }
@@ -629,7 +716,7 @@
   // Jumlah baris pratinjau yang bisa diedit langsung (sisanya ikut hasil baca otomatis).
   const IMPORT_PREVIEW_EDIT_LIMIT = 500;
   const IMPORT_PASTE_HINT = 'Belum ada data ditempel. Pemisah kolom boleh tab, titik koma, atau spasi ganda.';
-  const IMPORT_DUPLICATE_NOTE = 'Setiap baris ditambahkan sebagai catatan baru; data yang sama diimpor dua kali akan menjadi ganda. ID, user_id, dan created_at lama tidak disalin — transaksi baru tercatat atas akun yang sedang login.';
+  const IMPORT_DUPLICATE_NOTE = 'Setiap baris ditambahkan sebagai catatan baru; data yang sama diimpor dua kali akan menjadi ganda. ID, user_id, dan created_at lama tidak disalin — transaksi baru tercatat atas akun yang sedang login. Kolom Akun (Bank/Cash) boleh ditambahkan sebagai kolom terakhir; tanpa kolom itu baris masuk ke Mutasi Bank. Baris bank berkategori Tarik tunai otomatis membuat pasangannya di Mutasi Cash.';
 
   function clipboardColumns() {
     const columns = window.HouseholdClipboard?.columns;
@@ -716,9 +803,10 @@
     return `<label class="import-upload-box" for="import-file"><input class="import-file-input" id="import-file" type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" data-import-file><span class="import-upload-mark">${icon('upload')}</span><span class="import-upload-copy"><strong>Pilih file Excel atau CSV</strong><small data-import-file-name>Format .xlsx atau .csv · maksimal 10 MB</small></span></label>`;
   }
 
-  function openImportModal(type) {
+  function openImportModal(type, account = 'bank') {
     if (!['transactions', 'reminders'].includes(type)) return;
     state.importType = type;
+    state.importAccount = account === 'cash' ? 'cash' : 'bank';
     state.importPreview = null;
     const reminders = type === 'reminders';
     if (reminders) {
@@ -1017,6 +1105,7 @@
     'kategori', 'category', 'jumlah', 'jumlahrp', 'nominal', 'nominalrp', 'amount', 'total', 'nilai',
     'keterangan', 'catatan', 'note', 'notes', 'deskripsi', 'description', 'memo',
     'nama', 'namatransaksi', 'transaksi', 'title', 'judul',
+    'akun', 'sumber', 'wallet', 'account', 'dompet', 'bankcash',
   ]);
 
   function looksLikeImportHeaderRow(cells) {
@@ -1035,6 +1124,16 @@
     return Boolean(normalizeTransactionKind(cells[1])) || Number.isFinite(parseImportAmount(cells[3]));
   }
 
+  // Akun mutasi pada import: "bank" atau "cash" (boleh kosong -> mengikuti
+  // halaman tempat import dibuka; server juga menerima "tunai").
+  function normalizeWalletAccount(value) {
+    const text = walletKey(value);
+    if (text === 'cash' || text === 'tunai' || text === 'uang tunai') return 'cash';
+    if (text === 'bank') return 'bank';
+    // Teks tak dikenal dipertahankan supaya validasi menandai barisnya merah.
+    return text || state.importAccount || 'bank';
+  }
+
   function normalizeTransactionData(parts) {
     return {
       kind: normalizeTransactionKind(parts.kind),
@@ -1043,6 +1142,7 @@
       amount: parseImportAmount(parts.amount),
       date: parseImportDate(parts.date)?.date || '',
       note: String(parts.note ?? '').trim(),
+      account: normalizeWalletAccount(parts.account),
     };
   }
 
@@ -1060,6 +1160,7 @@
     if (!Number.isInteger(amount) || amount < 1 || amount > 999999999999) reasons.push('Jumlah tidak valid');
     if (!String(data?.date || '') || !parseImportDate(data.date)) reasons.push('Tanggal tidak valid');
     if (String(data?.note ?? '').length > 500) reasons.push('Catatan maksimal 500 karakter');
+    if (data?.account !== undefined && data.account !== null && data.account !== '' && !['bank', 'cash'].includes(data.account)) reasons.push('Akun harus Bank atau Cash');
     return reasons;
   }
 
@@ -1080,13 +1181,14 @@
     // Transaksi menyimpan semua baris agar baris bermasalah tetap bisa diperbaiki di pratinjau.
     const items = [];
     if (type === 'transactions') {
-      const indexes = quickLayout ? { date: 0, kind: 1, category: 2, amount: 3, title: 4, note: 5 } : {
+      const indexes = quickLayout ? { date: 0, kind: 1, category: 2, amount: 3, title: 4, note: 5, account: 6 } : {
         kind: importColumn(headers, ['jenis', 'tipe', 'jenis transaksi', 'transaction type', 'transaction_type', 'type', 'kind', 'direction']),
         title: importColumn(headers, ['nama transaksi', 'transaksi', 'judul', 'nama', 'title', 'description', 'merchant']),
         amount: importColumn(headers, ['nominal', 'jumlah', 'jumlah (rp)', 'jumlah rp', 'nominal (rp)', 'amount', 'total', 'nilai']),
         date: importColumn(headers, ['tanggal transaksi', 'tanggal', 'date', 'tgl', 'transaction date', 'transaction_date']),
         category: importColumn(headers, ['kategori', 'category']),
         note: importColumn(headers, ['catatan', 'note', 'notes', 'keterangan', 'deskripsi', 'memo']),
+        account: importColumn(headers, ['akun', 'sumber', 'wallet', 'account', 'dompet', 'bank/cash']),
       };
       if (!quickLayout) {
         // Kolom "Keterangan" dipakai sebagai nama transaksi bila tidak ada kolom nama khusus.
@@ -1103,6 +1205,7 @@
           amount: importCell(row, indexes.amount),
           date: importCell(row, indexes.date),
           note: importCell(row, indexes.note),
+          account: indexes.account >= 0 ? importCell(row, indexes.account) : '',
         });
         if (!data.title && data.note) data.title = data.note.slice(0, 100);
         items.push({ row: row.number, data });
@@ -1188,6 +1291,8 @@
     const field = (name) => `data-preview-field="${name}" data-preview-row="${index}"`;
     const amountValue = Number.isFinite(Number(data.amount)) && Number(data.amount) > 0 ? String(Math.round(Number(data.amount))) : '';
     const kindOption = (value, label) => `<option value="${value}"${data.kind === value ? ' selected' : ''}>${label}</option>`;
+    const accountValue = ['bank', 'cash'].includes(data.account) ? data.account : (state.importAccount || 'bank');
+    const accountOption = (value, label) => `<option value="${value}"${accountValue === value ? ' selected' : ''}>${label}</option>`;
     const kindPlaceholder = ['income', 'expense'].includes(data.kind) ? '' : '<option value="" selected>—</option>';
     const errorText = importRowErrorText(item, index);
     return `<tr class="${reasons.length ? 'is-invalid' : ''}" data-preview-index="${index}" title="${escapeAttribute(reasons.join('; '))}">
@@ -1195,10 +1300,11 @@
       <td><select class="import-cell-input" ${field('kind')} aria-label="Jenis baris ${index + 1}">${kindPlaceholder}${kindOption('income', 'Masuk')}${kindOption('expense', 'Keluar')}</select></td>
       <td><input class="import-cell-input" type="text" maxlength="100" value="${escapeAttribute(data.title || '')}" ${field('title')} aria-label="Keterangan baris ${index + 1}" placeholder="Keterangan"></td>
       <td><input class="import-cell-input" type="text" maxlength="40" value="${escapeAttribute(data.category || '')}" ${field('category')} aria-label="Kategori baris ${index + 1}" placeholder="Kategori"></td>
-      <td><input class="import-cell-input import-cell-amount" type="number" min="1" step="1" inputmode="numeric" value="${amountValue}" ${field('amount')} aria-label="Jumlah baris ${index + 1}" placeholder="0"></td>
+      <td><input class="import-cell-input import-cell-amount" type="text" inputmode="numeric" autocomplete="off" value="${groupAmountValue(amountValue)}" ${field('amount')} aria-label="Jumlah baris ${index + 1}" placeholder="0"></td>
+      <td><select class="import-cell-input" ${field('account')} aria-label="Akun baris ${index + 1}">${accountOption('bank', 'Bank')}${accountOption('cash', 'Cash')}</select></td>
       <td class="import-row-action"><button class="import-row-remove" type="button" data-action="remove-import-row" data-index="${index}" aria-label="Hapus baris ${index + 1}" title="Hapus baris ini">${icon('trash')}</button></td>
     </tr>
-    <tr class="import-row-error" data-preview-error="${index}"${errorText ? '' : ' hidden'}><td colspan="6" data-preview-error-text>${escapeHtml(errorText)}</td></tr>`;
+    <tr class="import-row-error" data-preview-error="${index}"${errorText ? '' : ' hidden'}><td colspan="7" data-preview-error-text>${escapeHtml(errorText)}</td></tr>`;
   }
 
   // Menghitung ulang ringkasan + status tombol import tanpa menggambar ulang tabel
@@ -1271,7 +1377,7 @@
       broken ? `<button class="btn-link" type="button" data-action="drop-invalid-import">Hapus ${broken} baris merah</button>` : '',
     ].filter(Boolean).join('');
     const table = shown.length
-      ? `<div class="import-table-wrap"><table class="import-table import-table-edit"><thead><tr><th>Tanggal</th><th>Jenis</th><th>Keterangan</th><th>Kategori</th><th>Jumlah (Rp)</th><th aria-label="Aksi"></th></tr></thead><tbody>${shown.map((item, index) => importPreviewRowMarkup(item, index)).join('')}</tbody></table></div>`
+      ? `<div class="import-table-wrap"><table class="import-table import-table-edit"><thead><tr><th>Tanggal</th><th>Jenis</th><th>Keterangan</th><th>Kategori</th><th>Jumlah (Rp)</th><th>Akun</th><th aria-label="Aksi"></th></tr></thead><tbody>${shown.map((item, index) => importPreviewRowMarkup(item, index)).join('')}</tbody></table></div>`
       : '<p class="import-no-valid">Belum ada baris valid untuk diimpor.</p>';
     previewNode.innerHTML = `<div class="import-result-line" data-import-summary></div>
       <p class="import-preview-issues" data-import-issues hidden></p>
@@ -1392,6 +1498,7 @@
           amount: Number(item.data.amount),
           date: item.data.date,
           note: String(item.data.note || '').trim(),
+          account: ['bank', 'cash'].includes(item.data.account) ? item.data.account : (state.importAccount || 'bank'),
           source_row: item.row,
         });
       }
@@ -1420,9 +1527,11 @@
         state.reminderFilter = 'all';
       } else {
         state.finance = null;
+        state.cash = null;
         state.report = null;
         state.reportKey = '';
         state.transactionFilter = 'all';
+        state.cashFilter = 'all';
         const latestDate = rows.reduce((latest, row) => (row.date > latest ? row.date : latest), '');
         if (latestDate) state.financeMonth = latestDate.slice(0, 7);
       }
@@ -1444,7 +1553,7 @@
   }
 
   function pageTitle(page = state.page) {
-    return ({ dashboard: 'Ringkasan', finance: 'Keuangan', budget: 'Anggaran', report: 'Laporan keuangan', reminders: 'Pengingat', members: 'Anggota rumah', settings: 'Pengaturan' })[page] || 'Ringkasan';
+    return ({ dashboard: 'Ringkasan', finance: 'Mutasi Bank', cash: 'Mutasi Cash', budget: 'Anggaran', report: 'Laporan keuangan', reminders: 'Pengingat', members: 'Anggota rumah', settings: 'Pengaturan' })[page] || 'Ringkasan';
   }
 
   function brandMarkup() {
@@ -1543,8 +1652,13 @@
         const dashboard = await api(`dashboard&month=${encodeURIComponent(requestedDashboardMonth)}`);
         if (state.page !== requestedPage || (state.dashboardMonth || currentMonth()) !== requestedDashboardMonth) return;
         state.dashboard = dashboard;
+        if (dashboard.summary?.wallet_start_month) state.walletStartMonth = dashboard.summary.wallet_start_month;
       } else if (state.page === 'finance') {
-        state.finance = await api(`transactions&month=${encodeURIComponent(state.financeMonth)}`);
+        state.finance = await api(`transactions&month=${encodeURIComponent(state.financeMonth)}&account=bank`);
+        if (state.finance.wallet_start_month) state.walletStartMonth = state.finance.wallet_start_month;
+      } else if (state.page === 'cash') {
+        state.cash = await api(`transactions&month=${encodeURIComponent(state.financeMonth)}&account=cash`);
+        if (state.cash.wallet_start_month) state.walletStartMonth = state.cash.wallet_start_month;
       } else if (state.page === 'budget') {
         const budget = await api(`budget&month=${encodeURIComponent(requestedBudgetMonth)}`);
         if (state.page !== requestedPage || state.budgetMonth !== requestedBudgetMonth) return;
@@ -1594,6 +1708,7 @@
   function cacheReadyForPage() {
     return (state.page === 'dashboard' && !!state.dashboard && state.dashboard.month === (state.dashboardMonth || currentMonth())) ||
       (state.page === 'finance' && !!state.finance && state.finance.month === state.financeMonth) ||
+      (state.page === 'cash' && !!state.cash && state.cash.month === state.financeMonth) ||
       (state.page === 'budget' && !!state.budget && state.budget.month === state.budgetMonth) ||
       (state.page === 'report' && !!state.report && state.reportKey === reportRequestKey()) ||
       (state.page === 'reminders' && !!state.reminders) ||
@@ -1623,6 +1738,7 @@
     syncReminderBadges();
     if (state.page === 'dashboard') content.innerHTML = dashboardMarkup();
     else if (state.page === 'finance') content.innerHTML = financeMarkup();
+    else if (state.page === 'cash') content.innerHTML = cashMarkup();
     else if (state.page === 'budget') content.innerHTML = budgetMarkup();
     else if (state.page === 'report') content.innerHTML = reportMarkup();
     else if (state.page === 'reminders') content.innerHTML = remindersMarkup();
@@ -1633,7 +1749,8 @@
 
   function bindPageLocalEvents(content) {
     content.querySelectorAll('[data-kind-filter]').forEach((button) => button.addEventListener('click', () => {
-      state.transactionFilter = button.dataset.kindFilter;
+      if (state.page === 'cash') state.cashFilter = button.dataset.kindFilter;
+      else state.transactionFilter = button.dataset.kindFilter;
       renderPageContent();
     }));
     content.querySelectorAll('[data-reminder-filter]').forEach((button) => button.addEventListener('click', () => {
@@ -1676,6 +1793,7 @@
     if (monthInput) monthInput.addEventListener('change', () => {
       state.financeMonth = monthInput.value || currentMonth();
       state.finance = null;
+      state.cash = null;
       refreshPage(true);
     });
     content.querySelectorAll('[data-report-filter]').forEach((control) => control.addEventListener('change', () => {
@@ -1715,6 +1833,12 @@
     const openingBalance = Number(summary.opening_balance || 0);
     const periodNet = Number(summary.period_net ?? (income - spent));
     const periodBalance = Number(summary.balance ?? (openingBalance + periodNet));
+    const bankWallet = summary.wallets?.bank || {};
+    const cashWallet = summary.wallets?.cash || {};
+    const bankBalance = Number(summary.bank_balance ?? bankWallet.balance ?? periodBalance);
+    const cashBalance = Number(summary.cash_balance ?? cashWallet.balance ?? 0);
+    const bankTransferOut = Number(bankWallet.transfer_out || 0);
+    const cashTransferIn = Number(cashWallet.transfer_in || 0);
     const progress = target ? Math.min(100, Number(summary.target_progress || 0)) : 0;
     const remaining = Math.max(0, target - spent);
     const chart = Array.isArray(data.chart) ? data.chart : [];
@@ -1749,19 +1873,23 @@
 
     return `${activePageHeading}
       <div class="grid stats-grid">
-        <article class="card stat-card stat-card-primary"><div class="stat-top"><span class="stat-label">Saldo tercatat · akhir ${escapeHtml(selectedMonthShort)}</span><span class="stat-icon">${icon('wallet')}</span></div><div class="stat-value">${money(periodBalance)}</div><div class="stat-helper">Ending ${escapeHtml(prevMonthShort)} (${money(openingBalance)}) ${periodNet >= 0 ? '+' : '−'} selisih ${escapeHtml(selectedMonthShort)} (${money(Math.abs(periodNet))})</div></article>
+        <article class="card stat-card stat-card-primary"><div class="stat-top"><span class="stat-label">Saldo total Bank + Cash · akhir ${escapeHtml(selectedMonthShort)}</span><span class="stat-icon">${icon('wallet')}</span></div><div class="stat-value">${money(periodBalance)}</div><div class="stat-helper">Bank ${money(bankBalance)} · Cash ${money(cashBalance)}<br>Ending ${escapeHtml(prevMonthShort)} (${money(openingBalance)}) ${periodNet >= 0 ? '+' : '−'} selisih ${escapeHtml(selectedMonthShort)} (${money(Math.abs(periodNet))})</div></article>
         <article class="card stat-card"><div class="stat-top"><span class="stat-label">${isCurrentMonth ? 'Uang masuk · bulan ini' : 'Uang masuk · periode ini'}</span><span class="stat-icon">${icon('arrowDown')}</span></div><div class="stat-value">${money(income)}</div><div class="stat-helper"><span class="stat-inline">${icon('calendar')} ${escapeHtml(monthName)}</span></div></article>
         <article class="card stat-card"><div class="stat-top"><span class="stat-label">${isCurrentMonth ? 'Uang keluar · bulan ini' : 'Uang keluar · periode ini'}</span><span class="stat-icon">${icon('arrowUp')}</span></div><div class="stat-value">${money(spent)}</div><div class="stat-helper"><span class="stat-inline">${icon('calendar')} ${escapeHtml(monthName)}</span></div></article>
+      </div>
+      <div class="grid wallet-strip-grid">
+        <article class="card wallet-strip-card"><div class="wallet-strip-head"><span class="wallet-strip-icon">${icon('bank')}</span><div><strong>Saldo Bank</strong><small>Mutasi Bank · akhir ${escapeHtml(selectedMonthShort)}</small></div><button class="btn-link" type="button" data-page="finance" data-sync-month="1">Buka ${icon('arrowRight')}</button></div><div class="stat-value">${money(bankBalance)}</div><p class="wallet-strip-note">${bankTransferOut ? `Tarik tunai bulan ini ${money(bankTransferOut)} — saldo bank berkurang, Mutasi Cash bertambah.` : 'Belum ada tarik tunai pada periode ini.'}</p></article>
+        <article class="card wallet-strip-card"><div class="wallet-strip-head"><span class="wallet-strip-icon cash">${icon('cash')}</span><div><strong>Saldo Cash</strong><small>Mutasi Cash · akhir ${escapeHtml(selectedMonthShort)}</small></div><button class="btn-link" type="button" data-page="cash" data-sync-month="1">Buka ${icon('arrowRight')}</button></div><div class="stat-value">${money(cashBalance)}</div><p class="wallet-strip-note">${cashTransferIn ? `Masuk dari tarik tunai bank bulan ini ${money(cashTransferIn)}.` : 'Belum ada uang masuk dari tarik tunai pada periode ini.'}</p></article>
       </div>
       <div class="grid dashboard-grid">
         <article class="card cashflow-card"><div class="card-head"><div><h2 class="card-title">Arus kas rumah</h2><p class="card-subtitle">Perbandingan uang masuk dan keluar, 6 bulan sampai ${escapeHtml(monthName)}</p></div><button class="btn-link" type="button" data-page="finance" data-sync-month="1">Lihat detail ${icon('arrowRight')}</button></div><div class="chart-legend"><span class="legend-item"><i class="legend-dot"></i> Uang masuk</span><span class="legend-item"><i class="legend-dot expense"></i> Uang keluar</span></div><div class="chart-area" role="img" aria-label="Grafik arus kas enam bulan">${chartBars || emptyState('Belum ada data', 'Transaksi yang kamu catat akan muncul di grafik ini.', 'chart')}</div></article>
         <div class="side-column">
           <article class="card target-card"><div class="target-head"><div><h2 class="card-title">Target pengeluaran</h2><p class="card-subtitle">${escapeHtml(monthName)}</p></div><span class="target-glyph">${icon('target')}</span></div>${target ? `<div class="target-amounts"><strong>${money(spent)}</strong><span>dari ${money(target)}</span></div><div class="target-progress"><span style="width:${progress}%"></span></div><div class="target-meta"><span>${spent > target ? 'Target terlampaui' : `${money(remaining)} tersisa`}</span><strong>${progress}%</strong></div>` : `<div class="target-empty">${state.user?.role === 'admin' ? 'Pasang batas belanja bulanan supaya pengeluaran lebih terarah.' : 'Target pengeluaran periode ini belum diatur admin rumah.'}</div>${state.user?.role === 'admin' ? `<button class="btn-link" type="button" data-page="finance" data-sync-month="1" style="margin-top:11px">Atur target ${icon('arrowRight')}</button>` : ''}`}</article>
-          <article class="card quick-card"><div class="card-head" style="padding:0"><div><h2 class="card-title">Catat cepat</h2><p class="card-subtitle">Biar nggak lupa nanti</p></div></div><div class="quick-actions"><button class="quick-action" type="button" data-action="open-transaction" data-kind="income"><span class="quick-action-icon">${icon('arrowDown')}</span><span>Uang<br>masuk</span></button><button class="quick-action" type="button" data-action="open-transaction" data-kind="expense"><span class="quick-action-icon">${icon('arrowUp')}</span><span>Uang<br>keluar</span></button><button class="quick-action" type="button" data-action="open-reminder"><span class="quick-action-icon">${icon('bell')}</span><span>Pengingat<br>baru</span></button><button class="quick-action" type="button" data-page="settings"><span class="quick-action-icon">${icon('settings')}</span><span>Atur<br>akun</span></button></div></article>
+          <article class="card quick-card"><div class="card-head" style="padding:0"><div><h2 class="card-title">Catat cepat</h2><p class="card-subtitle">Biar nggak lupa nanti</p></div></div><div class="quick-actions"><button class="quick-action" type="button" data-action="open-transaction" data-kind="income" data-account="bank"><span class="quick-action-icon">${icon('arrowDown')}</span><span>Uang<br>masuk</span></button><button class="quick-action" type="button" data-action="open-transaction" data-kind="expense" data-account="bank"><span class="quick-action-icon">${icon('arrowUp')}</span><span>Uang<br>keluar</span></button><button class="quick-action" type="button" data-action="open-reminder"><span class="quick-action-icon">${icon('bell')}</span><span>Pengingat<br>baru</span></button><button class="quick-action" type="button" data-page="settings"><span class="quick-action-icon">${icon('settings')}</span><span>Atur<br>akun</span></button></div></article>
         </div>
       </div>
       <div class="grid lower-grid">
-        <article class="card list-card"><div class="card-head"><div><h2 class="card-title">${isCurrentMonth ? 'Transaksi bulan ini' : `Transaksi ${escapeHtml(monthName)}`}</h2><p class="card-subtitle">${isCurrentMonth ? '7 transaksi terbaru pada bulan berjalan' : '7 transaksi terbaru pada periode terpilih'}</p></div><button class="btn-link" type="button" data-page="finance" data-sync-month="1">Semua transaksi ${icon('arrowRight')}</button></div><div class="transaction-list">${transactionRows || (isCurrentMonth ? emptyState('Belum ada transaksi bulan ini', 'Riwayat bulan lain tetap tersedia di menu Keuangan.', 'receipt') : emptyState('Belum ada transaksi pada periode ini', 'Pilih periode lain di atas atau tambahkan transaksi baru.', 'receipt'))}</div></article>
+        <article class="card list-card"><div class="card-head"><div><h2 class="card-title">${isCurrentMonth ? 'Transaksi bulan ini' : `Transaksi ${escapeHtml(monthName)}`}</h2><p class="card-subtitle">${isCurrentMonth ? '7 transaksi terbaru pada bulan berjalan' : '7 transaksi terbaru pada periode terpilih'}</p></div><button class="btn-link" type="button" data-page="finance" data-sync-month="1">Semua transaksi ${icon('arrowRight')}</button></div><div class="transaction-list">${transactionRows || (isCurrentMonth ? emptyState('Belum ada transaksi bulan ini', 'Riwayat bulan lain tetap tersedia di menu Mutasi Bank.', 'receipt') : emptyState('Belum ada transaksi pada periode ini', 'Pilih periode lain di atas atau tambahkan transaksi baru.', 'receipt'))}</div></article>
         <article class="card list-card"><div class="card-head"><div><h2 class="card-title">Pengingat mendatang</h2><p class="card-subtitle">${pending} agenda masih aktif</p></div><button class="btn-link" type="button" data-page="reminders">Lihat semua ${icon('arrowRight')}</button></div><div class="reminder-list">${reminderRows || emptyState('Agenda masih kosong', 'Buat pengingat kecil agar hal penting tidak terlewat.', 'bell')}</div></article>
       </div>`;
   }
@@ -1773,7 +1901,7 @@
     const proof = item.attachment ? proofButton('transaction', item, { compact: true }) : '';
     return `<div class="transaction-row">
       <span class="transaction-glyph${income ? '' : ' expense'}">${icon(income ? 'arrowDown' : 'arrowUp')}</span>
-      <span class="transaction-main"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.category)} · ${escapeHtml(dateLabel(item.transaction_date, { day: 'numeric', month: 'short' }))}${!compact && item.created_by_name ? ` · ${escapeHtml(item.created_by_name)}` : ''}</small></span>
+      <span class="transaction-main"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.category)} · ${walletLabel(walletAccountOf(item))} · ${escapeHtml(dateLabel(item.transaction_date, { day: 'numeric', month: 'short' }))}${!compact && item.created_by_name ? ` · ${escapeHtml(item.created_by_name)}` : ''}</small>${walletTransferBadge(item)}</span>
       ${proof}
       <span class="transaction-amount${income ? '' : ' expense'}">${income ? '+' : '−'} ${money(item.amount)}</span>
     </div>`;
@@ -1789,33 +1917,89 @@
     return `<div class="reminder-row"><span class="date-tile"><small>${escapeHtml(shortMonth)}</small><strong>${escapeHtml(day || '—')}</strong></span><span class="reminder-main"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(time)}${item.category ? ` · ${escapeHtml(item.category)}` : ''}</small></span>${proof}</div>`;
   }
 
-  function financeMarkup() {
-    const data = state.finance || { month: state.financeMonth, transactions: [], summary: { income: 0, expense: 0 }, target: 0 };
+  // Halaman Mutasi Bank (bank) dan Mutasi Cash (cash) memakai kerangka yang
+  // sama; data, saldo, filter, dan tulisan pembedanya mengikuti akunnya.
+  function walletMarkup(account) {
+    const isCash = account === 'cash';
+    const otherAccount = isCash ? 'bank' : 'cash';
+    const data = (isCash ? state.cash : state.finance) || { month: state.financeMonth, transactions: [], summary: { income: 0, expense: 0 }, target: 0 };
     const month = data.month || state.financeMonth;
-    const records = (data.transactions || []).filter((item) => state.transactionFilter === 'all' || item.kind === state.transactionFilter);
+    const kindFilter = isCash ? state.cashFilter : state.transactionFilter;
+    const summary = data.summary || { income: 0, expense: 0 };
+    const balance = Number(summary.balance ?? data.wallets?.[account]?.balance ?? 0);
+    const openingBalance = Number(summary.opening_balance ?? data.wallets?.[account]?.opening_balance ?? 0);
+    const otherBalance = Number(data.wallets?.[otherAccount]?.balance ?? 0);
+    const transferIn = Number(summary.transfer_in || 0);
+    const transferOut = Number(summary.transfer_out || 0);
+    // Urutkan dari tanggal terbesar (akhir bulan) ke tanggal terkecil (awal bulan); id terbesar di atas bila tanggal sama.
+    const records = (data.transactions || [])
+      .filter((item) => kindFilter === 'all' || item.kind === kindFilter)
+      .sort((a, b) => String(b.transaction_date || '').slice(0, 10).localeCompare(String(a.transaction_date || '').slice(0, 10)) || Number(b.id || 0) - Number(a.id || 0));
     const rows = records.map((item) => {
       const income = item.kind === 'income';
       const canManage = canManageEntity('transaction', item);
-      return `<tr><td><span class="table-title">${escapeHtml(item.title)}</span><span class="table-subtitle">${escapeHtml(item.note || item.created_by_name || ' ')}</span></td><td>${escapeHtml(item.category)}</td><td class="table-date">${escapeHtml(dateLabel(item.transaction_date, { day: 'numeric', month: 'short', year: 'numeric' }))}</td><td class="table-amount ${income ? 'income' : 'expense'}">${income ? '+' : '−'} ${money(item.amount)}</td><td class="table-actions-cell">${proofButton('transaction', item, { compact: true, alwaysShow: canManage })}${canManage ? `<button class="table-action edit" type="button" data-action="edit-transaction" data-id="${Number(item.id)}" aria-label="Ubah transaksi" title="Ubah transaksi">${icon('edit')}</button><button class="table-action" type="button" data-action="delete-transaction" data-id="${Number(item.id)}" aria-label="Hapus transaksi" title="Hapus transaksi">${icon('trash')}</button>` : ''}</td></tr>`;
+      return `<tr><td><span class="table-title">${escapeHtml(item.title)}</span><span class="table-subtitle">${escapeHtml(item.note || item.created_by_name || ' ')}</span></td><td>${escapeHtml(item.category)}${walletTransferBadge(item)}</td><td class="table-date">${escapeHtml(dateLabel(item.transaction_date, { day: 'numeric', month: 'short', year: 'numeric' }))}</td><td class="table-amount ${income ? 'income' : 'expense'}">${income ? '+' : '−'} ${money(item.amount)}</td><td class="table-actions-cell">${proofButton('transaction', item, { compact: true, alwaysShow: canManage })}${canManage ? `<button class="table-action edit" type="button" data-action="edit-transaction" data-id="${Number(item.id)}" aria-label="Ubah transaksi" title="Ubah transaksi">${icon('edit')}</button><button class="table-action" type="button" data-action="delete-transaction" data-id="${Number(item.id)}" aria-label="Hapus transaksi" title="Hapus transaksi">${icon('trash')}</button>` : ''}</td></tr>`;
     }).join('');
     const target = Number(data.target || 0);
-    const spent = Number(data.summary?.expense || 0);
+    // Target pengeluaran dihitung dari seluruh pengeluaran nyata (Bank + Cash),
+    // sama seperti kartu target di Ringkasan; transfer internal tidak ikut.
+    const spent = Number(data.summary_total?.expense ?? summary.expense ?? 0);
     const progress = target ? Math.min(100, Math.round(spent / target * 100)) : 0;
-    return `<div class="page-heading"><div><span class="eyebrow"><i class="eyebrow-dot"></i> uang rumah</span><h1>Keuangan</h1><p>Semua uang masuk dan keluar, dicatat tanpa ribet.</p></div><div class="heading-actions finance-import-actions"><button class="btn btn-secondary" type="button" data-action="open-import" data-import-type="transactions">${icon('upload')} Import Excel</button><button class="btn btn-secondary" type="button" data-action="open-transaction" data-kind="income">${icon('plus')} Uang masuk</button><button class="btn" type="button" data-action="open-transaction" data-kind="expense">${icon('plus')} Uang keluar</button></div></div>
+    const transferBanner = (transferIn || transferOut) ? `<div class="wallet-transfer-banner" role="status">${icon('swap')}<span>${
+      [
+        transferOut ? (isCash
+          ? `Setor tunai bulan ini ${money(transferOut)}: saldo Cash berkurang dan Mutasi Bank bertambah.`
+          : `Tarik tunai bulan ini ${money(transferOut)}: saldo Mutasi Bank berkurang dan Mutasi Cash bertambah.`)
+          : '',
+        transferIn ? (isCash
+          ? `Uang masuk dari tarik tunai bank bulan ini ${money(transferIn)}.`
+          : `Setoran tunai dari cash bulan ini ${money(transferIn)}.`)
+          : '',
+      ].filter(Boolean).join(' ') + ' Transfer antar-akun ini tidak dihitung sebagai uang masuk/keluar.'
+    }</span></div>` : '';
+    const beforeStartBanner = walletBeforeStart(month) ? `<div class="wallet-transfer-banner" role="status">${icon('info')}<span>Mutasi Cash dimulai ${escapeHtml(walletStartLabel())}. Bulan ${escapeHtml(monthLabel(month))} diabaikan untuk cash: tarik/setor tunai pada bulan itu tidak dimasukkan ke Mutasi Cash.</span></div>` : '';
+    const metrics = isCash ? `
+        <article class="card finance-metric"><span class="stat-label">${icon('cash')} Saldo Cash</span><div class="stat-value">${money(balance)}</div><div class="stat-helper">Saldo awal ${money(openingBalance)} · Bank ${money(otherBalance)}</div></article>
+        <article class="card finance-metric"><span class="stat-label"><span class="legend-dot"></span> Masuk dari tarik tunai bank</span><div class="stat-value" style="color:#328269">${money(transferIn)}</div><div class="stat-helper">Belum termasuk uang masuk cash lain ${money(summary.income || 0)}</div></article>
+        <article class="card finance-metric"><span class="stat-label"><span class="legend-dot expense"></span> Total uang keluar cash</span><div class="stat-value" style="color:#bd6e5c">${money(summary.expense || 0)}</div><div class="stat-helper">Pengeluaran tunai nyata bulan ini</div></article>` : `
+        <article class="card finance-metric"><span class="stat-label">${icon('bank')} Saldo Bank</span><div class="stat-value">${money(balance)}</div><div class="stat-helper">Saldo awal ${money(openingBalance)} · Cash ${money(otherBalance)}</div></article>
+        <article class="card finance-metric"><span class="stat-label"><span class="legend-dot"></span> Total uang masuk bank</span><div class="stat-value" style="color:#328269">${money(summary.income || 0)}</div><div class="stat-helper">Tidak termasuk setoran tunai dari cash</div></article>
+        <article class="card finance-metric"><span class="stat-label"><span class="legend-dot expense"></span> Total uang keluar bank</span><div class="stat-value" style="color:#bd6e5c">${money(summary.expense || 0)}</div><div class="stat-helper">Tidak termasuk tarik tunai ke cash</div></article>`;
+    return `<div class="page-heading"><div><span class="eyebrow"><i class="eyebrow-dot"></i> ${isCash ? 'uang tunai di tangan' : 'uang di bank'}</span><h1>${isCash ? 'Mutasi Cash' : 'Mutasi Bank'}</h1><p>${isCash
+      ? 'Uang tunai rumah. Tarik tunai dari bank masuk otomatis ke sini, pengeluaran cash mengurangi saldonya.'
+      : 'Semua uang masuk dan keluar di bank. Kategori Tarik tunai memindahkan saldo dari bank ke cash.'}</p></div><div class="heading-actions finance-import-actions"><button class="btn btn-secondary" type="button" data-action="open-import" data-import-type="transactions" data-account="${account}">${icon('upload')} Import Excel</button><button class="btn btn-secondary" type="button" data-action="open-transaction" data-kind="income" data-account="${account}">${icon('plus')} Uang masuk</button><button class="btn" type="button" data-action="open-transaction" data-kind="expense" data-account="${account}">${icon('plus')} Uang keluar</button></div></div>
       <div class="finance-filter" style="margin:-5px 0 16px"><label class="sr-only" for="finance-month">Pilih bulan</label><input class="month-input" type="month" id="finance-month" data-month-filter value="${escapeHtml(month)}"><span class="text-muted" style="font-size:10px">${escapeHtml(monthLabel(month))}</span></div>
-      <div class="grid finance-top-grid">
-        <article class="card finance-metric"><span class="stat-label"><span class="legend-dot"></span> Total uang masuk</span><div class="stat-value" style="color:#328269">${money(data.summary?.income || 0)}</div></article>
-        <article class="card finance-metric"><span class="stat-label"><span class="legend-dot expense"></span> Total uang keluar</span><div class="stat-value" style="color:#bd6e5c">${money(data.summary?.expense || 0)}</div></article>
-        <article class="card finance-metric"><span class="stat-label">${icon('repeat')} Selisih bulan ini</span><div class="stat-value">${money(Number(data.summary?.income || 0) - Number(data.summary?.expense || 0))}</div></article>
+      <div class="grid finance-top-grid">${metrics}
       </div>
+      ${beforeStartBanner}
+      ${transferBanner}
       <div class="grid finance-layout">
-        <article class="card list-card"><div class="card-head" style="padding-bottom:14px"><div><h2 class="card-title">Catatan transaksi</h2><p class="card-subtitle">${records.length} transaksi · ${escapeHtml(monthLabel(month))}</p></div><div class="filter-tabs"><button class="filter-tab${state.transactionFilter === 'all' ? ' active' : ''}" type="button" data-kind-filter="all">Semua</button><button class="filter-tab${state.transactionFilter === 'income' ? ' active' : ''}" type="button" data-kind-filter="income">Masuk</button><button class="filter-tab${state.transactionFilter === 'expense' ? ' active' : ''}" type="button" data-kind-filter="expense">Keluar</button></div></div>
-        ${records.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Transaksi</th><th>Kategori</th><th>Tanggal</th><th>Nominal</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState('Belum ada transaksi', 'Pilih bulan lain atau tambahkan transaksi pertamamu.', 'receipt')}</article>
-        <aside class="card target-edit-card"><div class="card-head"><div><h2 class="card-title">Target pengeluaran</h2><p class="card-subtitle">Batas belanja untuk ${escapeHtml(monthLabel(month))}</p></div><span class="target-glyph">${icon('target')}</span></div>
+        <article class="card list-card"><div class="card-head" style="padding-bottom:14px"><div><h2 class="card-title">${isCash ? 'Mutasi cash' : 'Mutasi bank'}</h2><p class="card-subtitle">${records.length} transaksi · ${escapeHtml(monthLabel(month))}</p></div><div class="filter-tabs"><button class="filter-tab${kindFilter === 'all' ? ' active' : ''}" type="button" data-kind-filter="all">Semua</button><button class="filter-tab${kindFilter === 'income' ? ' active' : ''}" type="button" data-kind-filter="income">Masuk</button><button class="filter-tab${kindFilter === 'expense' ? ' active' : ''}" type="button" data-kind-filter="expense">Keluar</button></div></div>
+        ${records.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Transaksi</th><th>Kategori</th><th>Tanggal</th><th>Nominal</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState(isCash ? 'Belum ada mutasi cash' : 'Belum ada mutasi bank', isCash ? 'Tarik tunai dari Mutasi Bank akan muncul di sini, begitu juga pengeluaran cash yang kamu catat.' : 'Pilih bulan lain atau tambahkan transaksi pertamamu. Kategori Tarik tunai akan memindahkan saldo ke Mutasi Cash.', 'receipt')}</article>
+        ${isCash ? `<aside class="card target-edit-card"><div class="card-head"><div><h2 class="card-title">Ringkasan cash</h2><p class="card-subtitle">${escapeHtml(monthLabel(month))}</p></div><span class="target-glyph">${icon('cash')}</span></div>
+          <dl class="wallet-recap">
+            <div><dt>Saldo awal bulan</dt><dd>${money(openingBalance)}</dd></div>
+            <div><dt>Tarik tunai masuk</dt><dd>+ ${money(transferIn)}</dd></div>
+            <div><dt>Uang masuk cash lain</dt><dd>+ ${money(summary.income || 0)}</dd></div>
+            <div><dt>Uang keluar cash</dt><dd>− ${money(summary.expense || 0)}</dd></div>
+            <div><dt>Setor tunai ke bank</dt><dd>− ${money(transferOut)}</dd></div>
+            <div class="wallet-recap-total"><dt>Saldo akhir bulan</dt><dd>${money(balance)}</dd></div>
+          </dl>
+          <p class="target-footnote" style="margin-top:11px">Saldo bank saat ini ${money(otherBalance)}. Tarik tunai baru bisa dicatat dari Mutasi Bank agar kedua saldo selalu seimbang.</p>
+          <button class="btn btn-soft" type="button" data-action="open-transaction" data-kind="expense" data-account="bank" style="width:100%;margin-top:11px">${icon('swap')} Tarik tunai dari bank</button>
+        </aside>` : `<aside class="card target-edit-card"><div class="card-head"><div><h2 class="card-title">Target pengeluaran</h2><p class="card-subtitle">Batas belanja untuk ${escapeHtml(monthLabel(month))}</p></div><span class="target-glyph">${icon('target')}</span></div>
           ${target ? `<div class="target-amounts"><strong>${money(spent)}</strong><span>dari ${money(target)}</span></div><div class="target-progress"><span style="width:${progress}%"></span></div><div class="target-meta"><span>${spent <= target ? `${money(target - spent)} masih tersedia` : `${money(spent - target)} di atas target`}</span><strong>${progress}%</strong></div>` : `<div class="target-empty">${state.user?.role === 'admin' ? 'Tentukan batas pengeluaran agar rencana bulanan lebih terukur.' : 'Target pengeluaran bulan ini belum diatur.'}</div>`}
-          ${state.user?.role === 'admin' ? `<form class="target-input-row" data-form="target"><input type="hidden" name="month" value="${escapeHtml(month)}"><div class="field"><label for="target-amount">Nominal target bulan ini</label><div class="input-wrap"><input class="input" id="target-amount" name="amount" type="number" min="1" step="1" value="${target || ''}" placeholder="Contoh: 5000000" required></div></div><button class="btn btn-soft" type="submit" style="width:100%;margin-top:11px">${target ? 'Perbarui target' : 'Simpan target'}</button><p class="target-footnote">Persentase target dihitung dari jumlah uang keluar yang dicatat bulan ini.</p></form>` : `<p class="target-footnote" style="margin-top:11px">Target pengeluaran bulanan diatur oleh admin rumah.</p>`}
-        </aside>
+          ${state.user?.role === 'admin' ? `<form class="target-input-row" data-form="target"><input type="hidden" name="month" value="${escapeHtml(month)}"><div class="field"><label for="target-amount">Nominal target bulan ini</label><div class="input-wrap"><input class="input" id="target-amount" name="amount" type="text" inputmode="numeric" autocomplete="off" value="${target ? groupAmountValue(target) : ''}" placeholder="Contoh: 5,000,000" required></div></div><button class="btn btn-soft" type="submit" style="width:100%;margin-top:11px">${target ? 'Perbarui target' : 'Simpan target'}</button><p class="target-footnote">Persentase target dihitung dari seluruh uang keluar nyata (Bank + Cash) bulan ini, tidak termasuk tarik/setor tunai.</p></form>` : `<p class="target-footnote" style="margin-top:11px">Target pengeluaran bulanan diatur oleh admin rumah.</p>`}
+        </aside>`}
       </div>`;
+  }
+
+  function financeMarkup() {
+    return walletMarkup('bank');
+  }
+
+  function cashMarkup() {
+    return walletMarkup('cash');
   }
 
   /* ---------------------------------------------------------------- *
@@ -1845,7 +2029,8 @@
   }
 
   function rupiahInput(value) {
-    return Number(value) > 0 ? new Intl.NumberFormat('id-ID').format(Number(value)) : '';
+    const amount = Number(value);
+    return Number.isFinite(amount) && amount > 0 ? groupAmountValue(Math.round(amount)) : '';
   }
 
   function percentText(bp) {
@@ -2572,29 +2757,99 @@
     }
   }
 
-  function openTransactionModal(kind = 'expense', record = null) {
+  // Daftar kategori awal per akun + jenis. Tarik tunai ada di pengeluaran
+  // bank, setor tunai di pengeluaran cash, dan keduanya juga muncul pada
+  // sisi pasangannya (pemasukan) supaya baris yang sudah ada tetap terbaca.
+  function walletBaseCategories(account, kind) {
+    if (kind === 'income') {
+      return account === 'cash'
+        ? ['Tarik tunai', 'Gaji', 'Usaha', 'Bonus', 'Hadiah', 'Lainnya']
+        : ['Gaji', 'Usaha', 'Bonus', 'Hadiah', 'Setor tunai', 'Lainnya'];
+    }
+    return account === 'cash'
+      ? ['Belanja bulanan', 'Tagihan', 'Transportasi', 'Perawatan', 'Kesehatan', 'Kebutuhan rumah', 'Setor tunai', 'Lainnya']
+      : ['Belanja bulanan', 'Tagihan', 'Transportasi', 'Perawatan', 'Kesehatan', 'Kebutuhan rumah', 'Tarik tunai', 'Lainnya'];
+  }
+
+  function syncWalletCategoryOptions() {
+    const list = document.getElementById('tx-category-options');
+    const kindSelect = document.getElementById('tx-kind');
+    const accountSelect = document.getElementById('tx-account');
+    const categoryInput = document.getElementById('tx-category');
+    if (!list || !kindSelect || !accountSelect || !categoryInput) return;
+    const categories = walletBaseCategories(accountSelect.value, kindSelect.value);
+    const current = String(categoryInput.value || '');
+    const names = current && !categories.includes(current) ? [current, ...categories] : categories;
+    list.innerHTML = names.map((name) => `<option value="${escapeHtml(name)}"></option>`).join('');
+  }
+
+  // Petunjuk langsung di form: nominal yang dipindahkan, akun yang berubah.
+  function syncWalletTransferHint() {
+    if (!modalRoot || typeof modalRoot.querySelector !== 'function') return;
+    const hint = modalRoot.querySelector('[data-wallet-hint]');
+    const form = modalRoot.querySelector('[data-form="transaction"]');
+    const kindSelect = document.getElementById('tx-kind');
+    const accountSelect = document.getElementById('tx-account');
+    const categoryInput = document.getElementById('tx-category');
+    const amountInput = document.getElementById('tx-amount');
+    if (!hint || !kindSelect || !accountSelect || !categoryInput || !amountInput) return;
+    const account = accountSelect.value === 'cash' ? 'cash' : 'bank';
+    const role = walletTransferRole(account, kindSelect.value, categoryInput.value);
+    const amount = groupedAmountNumber(amountInput.value) || 0;
+    const amountText = amount > 0 ? money(amount) : 'nominalnya';
+    const dateInput = document.getElementById('tx-date');
+    let text = '';
+    if (role && walletBeforeStart(dateInput?.value)) {
+      text = `Tanggal ini sebelum ${walletStartLabel()}: Mutasi Cash baru dimulai bulan itu, jadi transaksi ini tidak dibuatkan pasangan dan tidak masuk ke Mutasi Cash.`;
+    } else if (role?.side === 'source' && account === 'bank') {
+      text = `Tarik tunai: saldo Mutasi Bank berkurang ${amountText} dan Mutasi Cash bertambah ${amountText}. Ini pemindahan internal, bukan pengeluaran.`;
+    } else if (role?.side === 'source' && account === 'cash') {
+      text = `Setor tunai: saldo Mutasi Cash berkurang ${amountText} dan Mutasi Bank bertambah ${amountText}. Ini pemindahan internal, bukan pengeluaran.`;
+    } else if (role?.side === 'mirror' && form?.dataset.transferPair === '1') {
+      text = `Baris pasangan ${role.otherCategory === 'Tarik tunai' ? 'tarik tunai' : 'setor tunai'}: mengubah nominal, tanggal, atau namanya di sini ikut mengubah Mutasi ${walletLabel(role.otherAccount)}. Mengganti kategori menjadi bukan tarik/setor tunai akan melepas pasangannya.`;
+    } else if (role?.side === 'mirror' && account === 'cash') {
+      text = 'Untuk menarik tunai dari bank, catat sebagai pengeluaran kategori Tarik tunai di Mutasi Bank agar saldo bank ikut berkurang otomatis.';
+    } else if (role?.side === 'mirror' && account === 'bank') {
+      text = 'Untuk menyetor tunai dari cash, catat sebagai pengeluaran kategori Setor tunai di Mutasi Cash agar saldo cash ikut berkurang otomatis.';
+    }
+    hint.textContent = text;
+    hint.hidden = !text;
+  }
+
+  function openTransactionModal(kind = 'expense', record = null, accountPreset = null) {
     const editing = !!record;
     const selected = editing ? (record.kind === 'income' ? 'income' : 'expense') : (kind === 'income' ? 'income' : 'expense');
-    const baseCategories = selected === 'income' ? ['Gaji', 'Usaha', 'Bonus', 'Hadiah', 'Lainnya'] : ['Belanja bulanan', 'Tagihan', 'Transportasi', 'Perawatan', 'Kesehatan', 'Kebutuhan rumah', 'Lainnya'];
+    const selectedAccount = editing
+      ? walletAccountOf(record)
+      : (accountPreset === 'cash' || accountPreset === 'bank' ? accountPreset : (state.page === 'cash' ? 'cash' : 'bank'));
+    const baseCategories = walletBaseCategories(selectedAccount, selected);
     // Kategori dari file impor bisa di luar daftar; tetap ditampilkan agar tidak hilang saat diedit.
     const currentCategory = editing ? String(record.category || '') : '';
     const categories = currentCategory && !baseCategories.includes(currentCategory) ? [...baseCategories, currentCategory] : baseCategories;
     const categoryOptions = categories.map((name) => `<option value="${escapeHtml(name)}"${name === currentCategory ? ' selected' : ''}>${escapeHtml(name)}</option>`).join('');
+    const isTransferPair = editing && walletIsTransfer(record);
     openModal(
       editing ? (selected === 'income' ? 'Ubah uang masuk' : 'Ubah uang keluar') : (selected === 'income' ? 'Catat uang masuk' : 'Catat uang keluar'),
-      editing ? 'Perbaiki nominal, tanggal, atau catatannya tanpa perlu menghapus lalu mencatat ulang.' : 'Biar arus kas rumah tetap kebaca dan nggak mengandalkan ingatan.',
+      editing
+        ? (isTransferPair
+          ? 'Baris ini berpasangan dengan mutasi di akun lain. Perubahan nominal/tanggal ikut diterapkan ke pasangannya.'
+          : 'Perbaiki nominal, tanggal, atau catatannya tanpa perlu menghapus lalu mencatat ulang.')
+        : 'Biar arus kas rumah tetap kebaca dan nggak mengandalkan ingatan.',
       `
-      <form class="modal-body" data-form="transaction"${editing ? ' data-mode="edit"' : ''}><div class="form-grid">
+      <form class="modal-body" data-form="transaction"${editing ? ' data-mode="edit"' : ''}${isTransferPair ? ' data-transfer-pair="1"' : ''}><div class="form-grid">
         ${editing ? `<input type="hidden" name="id" value="${Number(record.id)}">` : ''}
-        <div class="field full-span"><label for="tx-kind">Jenis transaksi</label><select class="select" id="tx-kind" name="kind" data-transaction-kind><option value="expense"${selected === 'expense' ? ' selected' : ''}>Uang keluar</option><option value="income"${selected === 'income' ? ' selected' : ''}>Uang masuk</option></select></div>
+        <div class="field"><label for="tx-kind">Jenis transaksi</label><select class="select" id="tx-kind" name="kind" data-transaction-kind><option value="expense"${selected === 'expense' ? ' selected' : ''}>Uang keluar</option><option value="income"${selected === 'income' ? ' selected' : ''}>Uang masuk</option></select></div>
+        <div class="field"><label for="tx-account">Akun / mutasi</label><select class="select" id="tx-account" name="account" data-transaction-account><option value="bank"${selectedAccount === 'bank' ? ' selected' : ''}>Mutasi Bank</option><option value="cash"${selectedAccount === 'cash' ? ' selected' : ''}>Mutasi Cash</option></select></div>
         <div class="field full-span"><label for="tx-title">Nama transaksi</label><input class="input" id="tx-title" name="title" type="text" maxlength="100" value="${escapeHtml(editing ? record.title : '')}" placeholder="Contoh: Belanja mingguan" required></div>
-        <div class="field"><label for="tx-amount">Nominal</label><input class="input" id="tx-amount" name="amount" type="number" min="1" step="1" value="${editing ? Number(record.amount) : ''}" placeholder="150000" required></div>
+        <div class="field"><label for="tx-amount">Nominal</label><input class="input" id="tx-amount" name="amount" type="text" inputmode="numeric" autocomplete="off" value="${editing ? groupAmountValue(record.amount) : ''}" placeholder="150,000" required></div>
         <div class="field"><label for="tx-category">Kategori</label><input class="input" id="tx-category" name="category" list="tx-category-options" value="${escapeHtml(currentCategory || baseCategories[0])}" maxlength="40" required autocomplete="off"><datalist id="tx-category-options">${categoryOptions}</datalist><p class="form-note">Pilih kategori atau ketik kategori baru. Tersimpan ke lookup setelah transaksi disimpan.</p></div>
+        <p class="form-note full-span wallet-transfer-hint" data-wallet-hint hidden></p>
         <div class="field full-span"><label for="tx-date">Tanggal</label><input class="input" id="tx-date" name="date" type="date" value="${escapeHtml(editing ? String(record.transaction_date || '').slice(0, 10) : localDateValue())}" required></div>
         <div class="field full-span"><label for="tx-note">Catatan <span class="text-muted" style="font-weight:400">(opsional)</span></label><textarea class="textarea" id="tx-note" name="note" maxlength="500" placeholder="Tambahkan detail kalau perlu…">${escapeHtml(editing ? record.note || '' : '')}</textarea></div>
         ${receiptFieldMarkup('tx-receipt', editing ? record.attachment : null)}
       </div><p class="error-text" data-form-error hidden></p><div class="modal-footer"><button class="btn btn-secondary" type="button" data-action="close-modal">Batal</button><button class="btn" type="submit">${icon('check')} ${editing ? 'Simpan perubahan' : 'Simpan transaksi'}</button></div></form>`);
     loadCategoryLookup('tx-category-options', selected);
+    syncWalletTransferHint();
   }
 
   function openReminderModal(record = null) {
@@ -2668,18 +2923,23 @@
       showToast('Menu anggota hanya tersedia untuk admin.', 'error');
       return;
     }
-    if (!['dashboard', 'finance', 'budget', 'report', 'reminders', 'members', 'settings'].includes(page)) return;
+    if (!['dashboard', 'finance', 'cash', 'budget', 'report', 'reminders', 'members', 'settings'].includes(page)) return;
     state.page = page;
     render();
   }
 
   async function deleteTransaction(id) {
-    if (!window.confirm('Hapus catatan transaksi ini? Tindakan ini tidak bisa dibatalkan.')) return;
+    const record = findEntityRecord('transaction', id);
+    const pairNote = record && walletIsTransfer(record)
+      ? ' Catatan ini berpasangan dengan mutasi di akun lain (tarik/setor tunai); keduanya akan dihapus agar saldo Bank dan Cash tetap seimbang.'
+      : '';
+    if (!window.confirm('Hapus catatan transaksi ini? Tindakan ini tidak bisa dibatalkan.' + pairNote)) return;
     try {
       const result = await api('transaction/delete', { id: Number(id) });
       showToast(result.message);
       state.dashboard = null;
       state.finance = null;
+      state.cash = null;
       state.report = null;
       state.reportKey = '';
       await refreshPage(true);
@@ -2728,6 +2988,9 @@
     state.dashboard = null;
     state.dashboardMonth = currentMonth();
     state.finance = null;
+    state.cash = null;
+    state.cashFilter = 'all';
+    state.walletStartMonth = null;
     state.budget = null;
     state.budgetMonth = currentMonth();
     state.budgetDraft = null;
@@ -2749,6 +3012,7 @@
       if (pageButton.dataset.syncMonth && state.dashboardMonth && state.financeMonth !== state.dashboardMonth) {
         state.financeMonth = state.dashboardMonth;
         state.finance = null;
+        state.cash = null;
       }
       navigate(pageButton.dataset.page);
       return;
@@ -2759,7 +3023,7 @@
       return;
     }
     const action = actionButton.dataset.action;
-    if (action === 'open-import') openImportModal(actionButton.dataset.importType);
+    if (action === 'open-import') openImportModal(actionButton.dataset.importType, actionButton.dataset.account || (state.page === 'cash' ? 'cash' : 'bank'));
     else if (action === 'download-import-template') downloadImportTemplate(actionButton.dataset.importType);
     else if (action === 'copy-import-sample') await copyImportSample();
     else if (action === 'read-import-clipboard') await pasteFromClipboard();
@@ -2801,7 +3065,7 @@
     else if (action === 'open-proof') openProofModal(actionButton.dataset.entity || 'transaction', Number(actionButton.dataset.id));
     else if (action === 'save-proof') await uploadReceipt(actionButton.dataset.entity || 'transaction', Number(actionButton.dataset.id), actionButton);
     else if (action === 'delete-proof') await deleteProof(actionButton.dataset.id);
-    else if (action === 'open-transaction') openTransactionModal(actionButton.dataset.kind || 'expense');
+    else if (action === 'open-transaction') openTransactionModal(actionButton.dataset.kind || 'expense', null, actionButton.dataset.account || null);
     else if (action === 'open-reminder') openReminderModal();
     else if (action === 'google-connect' || action === 'google-disconnect') {
       if (action === 'google-disconnect' && !window.confirm('Putuskan koneksi? Agenda yang sudah dibuat di Google tidak dihapus.')) return;
@@ -2966,12 +3230,16 @@
 
   // Tempelan & sel pratinjau: perbarui hitungan baris dan validasi tanpa render ulang.
   document.addEventListener('input', (event) => {
+    if (event.target.matches('#tx-amount, #target-amount, .import-cell-amount, [data-budget-field="amount"], [data-budget-field="income"]')) {
+      applyAmountGrouping(event.target);
+    }
     if (event.target.matches('[data-import-paste]')) {
       updateImportPasteMeta();
       return;
     }
     if (event.target.matches('[data-budget-field]')) { applyBudgetInput(event.target); return; }
     if (event.target.matches('[data-preview-field]')) applyPreviewEdit(event.target);
+    if (event.target.matches('#tx-category, #tx-amount, #tx-date')) syncWalletTransferHint();
   });
 
   document.addEventListener('keydown', (event) => {
@@ -3007,10 +3275,17 @@
       syncReminderTimeHint();
       return;
     }
-    if (!event.target.matches('[data-transaction-kind]')) return;
+    if (event.target.matches('#tx-category, #tx-date')) {
+      syncWalletTransferHint();
+      return;
+    }
+    if (!event.target.matches('[data-transaction-kind], [data-transaction-account]')) return;
     const category = document.getElementById('tx-category');
     if (!category) return;
-    loadCategoryLookup('tx-category-options', event.target.value);
+    syncWalletCategoryOptions();
+    syncWalletTransferHint();
+    const kindSelect = document.getElementById('tx-kind');
+    loadCategoryLookup('tx-category-options', kindSelect?.value || event.target.value);
   });
 
   document.addEventListener('submit', async (event) => {
@@ -3051,13 +3326,14 @@
         const recordId = form.dataset.mode === 'edit' ? Number(data.id || 0) : 0;
         const receipt = receiptPayload();
         const result = recordId
-          ? await api('transaction/update', { id: recordId, kind: data.kind, title: data.title, category: data.category, amount: Number(data.amount), date: data.date, note: data.note || '' })
-          : await api('transaction/create', { ...data, amount: Number(data.amount), receipt });
+          ? await api('transaction/update', { id: recordId, kind: data.kind, account: data.account || 'bank', title: data.title, category: data.category, amount: groupedAmountNumber(data.amount) || 0, date: data.date, note: data.note || '' })
+          : await api('transaction/create', { ...data, account: data.account || 'bank', amount: groupedAmountNumber(data.amount) || 0, receipt });
         const receiptNote = recordId ? await replaceReceipt('transaction', recordId, receipt) : '';
         closeModal();
         showToast(result.message + receiptNote);
         state.dashboard = null;
         state.finance = null;
+        state.cash = null;
         state.report = null;
         state.reportKey = '';
         const txMonth = result.month || String(data.date || '').slice(0, 7);
@@ -3089,10 +3365,11 @@
         state.reminders = null;
         await refreshPage(true);
       } else if (kind === 'target') {
-        const result = await api('target/save', { month: data.month, amount: Number(data.amount) });
+        const result = await api('target/save', { month: data.month, amount: groupedAmountNumber(data.amount) || 0 });
         showToast(result.message);
         state.dashboard = null;
         state.finance = null;
+        state.cash = null;
         await refreshPage(true);
       } else if (kind === 'budget') {
         const result = await saveBudget();

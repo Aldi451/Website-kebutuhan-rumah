@@ -70,6 +70,15 @@ ALTER TABLE users ADD COLUMN totp_enabled_at DATETIME NULL;
 --    (wa_notify_max_devices, wa_notify_targets, wa_notify_user_ids, wa_notify_types)
 --    Tidak perlu tabel baru — aplikasi membuatnya otomatis saat menyimpan.
 
+-- 7. Mutasi Bank & Mutasi Cash -------------------------------------------
+--    account: 'bank' (default untuk data lama) atau 'cash'.
+--    transfer_id: penanda pasangan tarik tunai (bank -> cash) / setor tunai
+--    (cash -> bank). Baris lama yang kategorinya "Tarik tunai" akan diberi
+--    pasangan cash otomatis oleh aplikasi pada startup berikutnya.
+ALTER TABLE transactions ADD COLUMN account VARCHAR(10) NOT NULL DEFAULT 'bank';
+ALTER TABLE transactions ADD COLUMN transfer_id VARCHAR(40) NULL;
+ALTER TABLE transactions ADD KEY transaction_account_lookup (account, transaction_date);
+
 -- Selesai. Cek di phpMyAdmin: tabel "attachments" harus muncul bersama
 -- tabel transactions, reminders, monthly_targets, app_settings, users,
 -- dan wa_contacts (nomor bot WhatsApp).

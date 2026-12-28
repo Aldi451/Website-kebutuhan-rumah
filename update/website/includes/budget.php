@@ -33,7 +33,8 @@ function app_budget_month_range(string $month, int $offset = 0): array
 /** Menggabungkan nama kategori lama yang hanya beda huruf besar/kecil atau spasi. */
 function app_budget_expense_totals(PDO $pdo, string $start, string $end): array
 {
-    $query = $pdo->prepare("SELECT category, COALESCE(SUM(amount), 0) AS total FROM transactions WHERE kind = 'expense' AND transaction_date >= :start AND transaction_date < :end GROUP BY category ORDER BY total DESC");
+    // Transfer internal (tarik/setor tunai) bukan pengeluaran nyata.
+    $query = $pdo->prepare("SELECT category, COALESCE(SUM(amount), 0) AS total FROM transactions WHERE kind = 'expense' AND (transfer_id IS NULL OR transfer_id = '') AND transaction_date >= :start AND transaction_date < :end GROUP BY category ORDER BY total DESC");
     $query->execute([':start' => $start, ':end' => $end]);
     $totals = [];
     foreach ($query->fetchAll() as $row) {
@@ -47,7 +48,7 @@ function app_budget_expense_totals(PDO $pdo, string $start, string $end): array
 
 function app_budget_income_total(PDO $pdo, string $start, string $end): int
 {
-    $query = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE kind = 'income' AND transaction_date >= :start AND transaction_date < :end");
+    $query = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE kind = 'income' AND (transfer_id IS NULL OR transfer_id = '') AND transaction_date >= :start AND transaction_date < :end");
     $query->execute([':start' => $start, ':end' => $end]);
     return (int) $query->fetchColumn();
 }
